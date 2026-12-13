@@ -173,6 +173,9 @@ export interface UserRecord {
   lastInboundAt?: string;
   // Jendela Meta SEJATI: hanya inbound via WhatsApp (viaWa), bukan dashboard/probe.
   lastWaInboundAt?: string;
+  // P-koreksi: analisis foto terakhir agar koreksi susulan ("bukan X tapi Y")
+  // tak kehilangan konteks. Ditulis /api/wa-media, dibaca /api/chat.
+  lastPhoto?: { analysis: string; caption: string; ts: number };
   createdAt: string;
   updatedAt: string;
 }

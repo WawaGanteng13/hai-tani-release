@@ -6299,6 +6299,15 @@ export function createServerApp() {
         });
         analysis = `${analysis}${diagText}${diagId ? `\n\n🗂️ Kasus tercatat sebagai \`${diagId}\`.` : ""}`;
       }
+      // P-koreksi: ingat analisis ini agar koreksi susulan punya konteks.
+      try {
+        const uPh = String(senderPhone || "");
+        const u0 = getUser(uPh) || (normalizePhone(uPh) ? createUser(uPh) : undefined);
+        if (u0) {
+          u0.lastPhoto = { analysis: clipText(analysis, 1500), caption: String(caption || "").slice(0, 200), ts: Date.now() };
+          touchUser(u0);
+        }
+      } catch {}
       trainingLog({ ...mBase, caption: String(caption || "").slice(0, 500), analysis: clipText(analysis), ok: true, ms: Date.now() - t0m });
       return res.json({
         ok: true, kind, analysis, savedMedia: mediaPath,
@@ -8106,6 +8115,67 @@ ATURAN HEMAT BIAYA: Berikan respon HANYA dalam JSON valid, padat, dan tanpa urai
       bumpDailyChats(spam.user);
       const ob = handleOnboarding(message, spam.user, { isAdmin, currentDraft });
       if (ob) return res.json(ob as any);
+    }
+
+    // P-koreksi: koreksi atas foto terakhir ("bukan X tapi Y") — sebelum
+    // cabang lain agar tak dibajak ERP/komoditas. Draf terbuka & pendingAsk menang.
+    {
+      const corrUser = getUser(String(effPhone || senderPhone || ""));
+      const lp = corrUser?.lastPhoto;
+      const corrMsg = String(message || "");
+      const looksCorrection = /^\s*(bukan|ralat|koreksi|salah|r\.?alat)\b/i.test(corrMsg)
+        || /maksud(nya|ku)|yang (benar|betul)|seharusnya|bukan\s+.+\s+tapi\s+/i.test(corrMsg);
+      const hasOpenDraft = [currentDraft, currentSupplierDraft, currentCashDraft, currentStockDraft, currentHppDraft]
+        .some((d: any) => d && typeof d === "object" && Object.keys(d).length > 0);
+      if (lp && lp.analysis && Date.now() - (lp.ts || 0) < 15 * 60 * 1000
+        && looksCorrection && !hasOpenDraft && !corrUser?.pendingAsk) {
+        const m = corrMsg.match(/bukan\s+(.+?)\s+tapi\s+(.+)/i);
+        const cleanCorr = (s: string) => s.trim().replace(/^[*"'“”']+|[*"'“”'.,!?]+$/g, "").slice(0, 60);
+        if (m) {
+          const ca = cleanCorr(m[1]);
+          const cb = cleanCorr(m[2]);
+          const caRe = new RegExp(ca.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+          if (ca.length >= 2 && cb.length >= 1 && caRe.test(lp.analysis)) {
+            const fixed = lp.analysis.replace(new RegExp(ca.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), cb);
+            lp.analysis = clipText(fixed, 1500);
+            try { touchUser(corrUser!); } catch {}
+            return res.json({
+              reply: `✅ Koreksi dicatat: *${cb}* (bukan ${ca}).\n\n${clipText(fixed, 1500)}`,
+              quickReplies: [],
+              isComplete: true,
+              isAdminAction: false,
+              aiProvider: "rule_based",
+            } as any);
+          }
+        }
+        // Tak terurai deterministik: LLM dengan konteks foto (atau jujur bila tanpa AI).
+        if (ai) {
+          try {
+            const g = await callGeminiGenerate(ai,
+              `Konteks: pengguna baru saja menerima analisis foto berikut:\n"""${clipText(lp.analysis, 1200)}"""\n\nKoreksi pengguna: "${corrMsg.slice(0, 300)}"\n\nTerapkan koreksi ke analisis di atas lalu tampilkan kembali hasilnya ringkas dalam Bahasa Indonesia. Jangan bahas hal lain.`,
+              { maxOutputTokens: 600 });
+            const corrText = clipText(String(g.text || "").trim(), 1500);
+            if (corrText) {
+              lp.analysis = corrText;
+              try { touchUser(corrUser!); } catch {}
+              return res.json({
+                reply: `✅ Koreksi dicatat.\n\n${corrText}`,
+                quickReplies: [],
+                isComplete: true,
+                isAdminAction: false,
+                aiProvider: "gemini",
+              } as any);
+            }
+          } catch {}
+        }
+        return res.json({
+          reply: "Saya ingat foto terakhir, tapi kurang paham koreksinya. Tulis dengan format: *bukan <yang salah> tapi <yang benar>*.",
+          quickReplies: [],
+          isComplete: true,
+          isAdminAction: false,
+          aiProvider: "rule_based",
+        } as any);
+      }
     }
 
     // 0a-commodity (F2). Daftar milikku | tambah komoditas | panen selesai.

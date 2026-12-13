@@ -110,6 +110,38 @@ try {
   check('foto-nota', false, 'fixture hilang: ' + e.message);
 }
 
+// 21-23 koreksi foto ("bukan X tapi Y") — konteks tidak boleh hilang
+const K1 = '6287864771451'; // DONE_WEAK, segar di sim ini
+{
+  const imgPath = path.join(DIR, 'fixtures', 'nota-tulis.jpg');
+  const b64 = fs.readFileSync(imgPath).toString('base64');
+  r = await media({ kind: 'image', base64: b64, mimeType: 'image/jpeg', senderPhone: K1, waId: 'sim-koreksi-1', caption: 'nota belanja pupuk' });
+  check('koreksi-foto-awal', r.code === 200 && /nota|pupuk|rp/i.test(r.json.reply || ''), r.code);
+  await sleep(1500);
+}
+r = await chat(K1, 'Bukan NPK tapi SP36');
+check('koreksi-deterministik', /Koreksi dicatat/.test(r.json.reply || '') && /SP36/i.test(r.json.reply || '')
+  && !/belum lengkap|belum terdaftar/i.test(r.json.reply || ''), (r.json.reply || '').slice(0, 200));
+await sleep(1500);
+r = await chat(K1, 'bukan urea tapi ZA');
+check('koreksi-berantai', /Koreksi dicatat/.test(r.json.reply || '') && /ZA/.test(r.json.reply || '') && /SP36/i.test(r.json.reply || ''), (r.json.reply || '').slice(0, 200));
+await sleep(1500);
+r = await chat(K1, 'maksudku yang 2 sak itu keliru, harusnya 3 sak');
+check('koreksi-llm-fallback', /Koreksi dicatat/.test(r.json.reply || '') && !/belum lengkap|belum terdaftar/i.test(r.json.reply || ''), (r.json.reply || '').slice(0, 200));
+await sleep(1500);
+// 24 draf ERP terbuka mengalahkan konteks foto
+const K2 = '62859106513135'; // DONE_WEAK, segar di sim ini
+{
+  const imgPath = path.join(DIR, 'fixtures', 'nota-tulis.jpg');
+  const b64 = fs.readFileSync(imgPath).toString('base64');
+  r = await media({ kind: 'image', base64: b64, mimeType: 'image/jpeg', senderPhone: K2, waId: 'sim-koreksi-2', caption: 'nota belanja pupuk' });
+  await sleep(1500);
+}
+r = await chat(K2, 'catat beli pupuk');
+await sleep(1500);
+r = await chat(K2, 'bukan pupuk tapi urea');
+check('koreksi-draf-menang', saneReply(r) && !/Koreksi dicatat/.test(r.json.reply || ''), (r.json.reply || '').slice(0, 200));
+
 console.log(`\nringkas: ${pass} lolos, ${fail} gagal`);
 if (failures.length) console.log('gagal: ' + failures.join(', '));
 process.exit(fail ? 1 : 0);
