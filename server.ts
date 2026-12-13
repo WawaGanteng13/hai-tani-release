@@ -635,6 +635,13 @@ function initPersistence() {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
+    // Cloud: tolak boot bila data wajib hilang (mis. mount GCS gagal) —
+    // jangan sajikan data contoh sebagai prod. Aktif via REQUIRE_DATA_SEED=true.
+    // Deploy perdana ke bucket kosong: turunkan flag, deploy, naikkan lagi.
+    if (process.env.REQUIRE_DATA_SEED === "true" && !fs.existsSync(FARMERS_FILE)) {
+      console.error(`[Storage] FATAL: ${FARMERS_FILE} tidak ada (mount ${DATA_DIR} gagal?) — tolak boot.`);
+      process.exit(1);
+    }
     const farmersData = readJsonSafe<unknown>(FARMERS_FILE, [], "farmers_db.json");
     if (Array.isArray(farmersData) && farmersData.length > 0) {
       farmersDb = (farmersData as FarmerRecord[]).map((f: FarmerRecord) => {
@@ -5544,6 +5551,42 @@ export function createServerApp() {
       decisionEngine: INTENT_ENGINE,
       geminiDecisionAvailable: !!getGemini() && Date.now() >= geminiDecisionUnavailableUntil,
     });
+  });
+
+  // GET penjaga kuota Gemini: probe 1 panggilan mungil; bila gagal dan
+  // ?alert=1, kirim WA ke semua SUPER_ADMIN aktif. Dipanggil harian oleh
+  // Cloud Scheduler (header x-tani-monitor-secret). Tanpa kunci tak bocor.
+  app.get("/api/ai-status", async (req, res) => {
+    const mon = (process.env.MONITOR_SECRET || "").trim();
+    if (!mon || String(req.headers["x-tani-monitor-secret"] || "") !== mon) {
+      return res.status(401).json({ error: "Butuh monitor secret." });
+    }
+    const ai = getGemini();
+    let probe: { ok: boolean; model?: string; error?: string } = { ok: false, error: "tanpa kunci" };
+    if (ai) {
+      const c = new AbortController();
+      const t = setTimeout(() => c.abort(), 20000);
+      try {
+        const g = await callGeminiGenerate(ai, "jawab persis: OK", { signal: c.signal, maxOutputTokens: 16 });
+        probe = { ok: true, model: g.model };
+      } catch (e: any) {
+        probe = { ok: false, error: String(e?.status || e?.message || e).slice(0, 120) };
+      } finally {
+        clearTimeout(t);
+      }
+    }
+    let alertSent = false;
+    if (!probe.ok && String(req.query.alert || "") === "1") {
+      const targets = adminsDb.filter((a) => a.aktif && a.role === "SUPER_ADMIN");
+      for (const t of targets) {
+        const s: any = await sendWaText(t.noHp, `⚠️ *Hai Tani AI bermasalah*\nUji Gemini gagal (${probe.error}). Balasan cerdas + baca foto lumpuh sementara — cek kuota/billing kunci.`).catch(() => null);
+        if (s && s.ok) alertSent = true;
+      }
+      console.log(`[AIWatch] probe GAGAL (${probe.error}) alert:${alertSent ? "TERKIRIM" : "GAGAL"}`);
+    } else {
+      console.log(`[AIWatch] probe ${probe.ok ? "OK " + probe.model : "GAGAL " + probe.error}`);
+    }
+    res.json({ ...probe, alertSent });
   });
 
   // GET all recognized admin numbers

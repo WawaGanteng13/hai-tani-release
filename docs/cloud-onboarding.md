@@ -38,6 +38,12 @@ gcloud services enable run.googleapis.com cloudbuild.googleapis.com \
 # Bucket regional Jakarta + versioning (pengaman tulis rusak)
 gcloud storage buckets create gs://<BUCKET> --location=asia-southeast2 \
   --uniform-bucket-level-access --project=<PROJECT>
+# Catatan: `buckets update --versioning` hang di gcloud 537/Windows —
+# pakai REST (token tak ditampilkan) atau toggle di Console:
+# $tok = gcloud auth print-access-token
+# Invoke-RestMethod -Method Patch -Uri "https://storage.googleapis.com/storage/v1/b/<BUCKET>?project=<PROJECT>" `
+#   -Headers @{'Authorization' = "Bearer $tok"} -ContentType 'application/json' `
+#   -Body '{"versioning":{"enabled":true}}'
 gcloud storage buckets update gs://<BUCKET> --versioning
 
 # Seed dari prod lokal (PC): semua JSON KECUALI .session-key (sesi baru saja)
@@ -159,4 +165,7 @@ gcloud run services update haitani-backend --region=asia-southeast2 \
 - Boot lambat pertama: initPersistence + preload wajar ±30-60 dtk; health
   check Cloud Run beri timeout 300 dtk.
 - 503 dingin acak: naikkan min-instances sementara ke 1 saat ukur.
+- Rotasi secret: versi `:latest` hanya di-mount instance BARU; toggle
+  min-instances 0→1 TIDAK menjamin daur instance — paksa revisi baru via
+  `gcloud run deploy <svc> --image=<img-aktif> --region=...` (config ikut).
 
