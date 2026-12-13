@@ -3580,6 +3580,8 @@ function isListingQuery(lower: string): boolean {
 }
 function isAnalyticsQuery(lower: string): boolean {
   const t = lower || "";
+  // P-rekap: "rekap" polos = minta ringkasan (semua pemanggil sudah gate admin).
+  if (/^\s*(rekap|ringkas|ringkasan|laporan|report)\s*[!.\s]*$/.test(t)) return true;
   return (
     t.includes("berapa") || t.includes("total") || t.includes("rekap") ||
     t.includes("daftar") || t.includes("analisis") || t.includes("laporan") ||
@@ -6279,19 +6281,24 @@ export function createServerApp() {
         });
       }
       if (!analysis.trim()) analysis = "🖼️ Foto diterima tapi belum bisa dianalisis. Coba kirim foto yang lebih jelas.";
-      // Langkah 2-3 loop agenik: padanan referensi + simpan kasus (bukan one-shot).
-      const diagHits = cariReferensiTani(`${analysis} ${String(caption || "")}`, 1);
-      const diagText = diagHits.length > 0
-        ? `\n\n🔎 *Padanan referensi:* [${diagHits[0].id}] *${diagHits[0].judul}* — ${String(diagHits[0].isi).split(". ")[0]}.\n(Sumber: ${diagHits[0].sumber})\n${PPL_LINE}`
-        : `\n\n❓ Belum ada padanan pasti di tabel referensi. Gejalanya di daun tua atau pucuk, dan sejak kapan muncul? Balas detailnya, saya cocokkan lagi.`;
-      const diagId = simpanKasusDiagnosa({
-        farmerId: (typeof farmerHit !== "undefined" && farmerHit ? (farmerHit as any).id : "") || "",
-        senderHash: hashPhone(String(senderPhone || "")),
-        mediaPath, ringkasan: clipText(analysis, 500),
-        matchIds: diagHits.map((d) => d.id),
-        status: diagHits.length > 0 ? "cocok-referensi" : "butuh-info",
-      });
-      analysis = `${analysis}${diagText}${diagId ? `\n\n🗂️ Kasus tercatat sebagai \`${diagId}\`.` : ""}`;
+      // P-nota: foto dokumen (nota/struk) bukan kasus diagnosa hama — tanpa
+      // embel-embel referensi gejala & tanpa simpan kasus DG.
+      const docPhoto = /nota|struk|kwitansi|receipt|faktur|dokumen|tulisan tangan|screenshot|tangkapan layar/i.test(`${analysis} ${String(caption || "")}`);
+      if (!docPhoto) {
+        // Langkah 2-3 loop agenik: padanan referensi + simpan kasus (bukan one-shot).
+        const diagHits = cariReferensiTani(`${analysis} ${String(caption || "")}`, 1);
+        const diagText = diagHits.length > 0
+          ? `\n\n🔎 *Padanan referensi:* [${diagHits[0].id}] *${diagHits[0].judul}* — ${String(diagHits[0].isi).split(". ")[0]}.\n(Sumber: ${diagHits[0].sumber})\n${PPL_LINE}`
+          : `\n\n❓ Belum ada padanan pasti di tabel referensi. Gejalanya di daun tua atau pucuk, dan sejak kapan muncul? Balas detailnya, saya cocokkan lagi.`;
+        const diagId = simpanKasusDiagnosa({
+          farmerId: (typeof farmerHit !== "undefined" && farmerHit ? (farmerHit as any).id : "") || "",
+          senderHash: hashPhone(String(senderPhone || "")),
+          mediaPath, ringkasan: clipText(analysis, 500),
+          matchIds: diagHits.map((d) => d.id),
+          status: diagHits.length > 0 ? "cocok-referensi" : "butuh-info",
+        });
+        analysis = `${analysis}${diagText}${diagId ? `\n\n🗂️ Kasus tercatat sebagai \`${diagId}\`.` : ""}`;
+      }
       trainingLog({ ...mBase, caption: String(caption || "").slice(0, 500), analysis: clipText(analysis), ok: true, ms: Date.now() - t0m });
       return res.json({
         ok: true, kind, analysis, savedMedia: mediaPath,
@@ -9419,6 +9426,28 @@ ATURAN HEMAT BIAYA: Berikan respon HANYA dalam JSON valid, padat, dan tanpa urai
     // ("urea keluar ... kios ...") tidak dimakan alur pendaftaran kios.
     {
       const erpLower = (message || "").toLowerCase();
+      // P-rekap: ujaran ringkasan polos bukan niat tulis ERP — jangan tanya draf catat.
+      if (/^\s*(rekap|ringkas|ringkasan|laporan|report)\s*[!.\s]*$/i.test(message || "")) {
+        if (isAdmin) {
+          const bare = handleNaturalLanguageAnalyticsQuery(message, true);
+          if (bare) {
+            return res.json({
+              reply: bare.reply,
+              quickReplies: bare.quickReplies,
+              isComplete: false,
+              isAdminAction: true,
+              aiProvider: "analytics_engine",
+            });
+          }
+        }
+        return res.json({
+          reply: `📊 Mau rekap apa, Bpk/Ibu?\n• Kas — ketik *cek kas*\n• Stok kios — ketik *cek sisa stok*\n• Data lahan sendiri — ketik *lihat data saya*`,
+          quickReplies: ["Cek Kas", "Cek Sisa Stok", "Lihat Data Saya"],
+          isComplete: true,
+          isAdminAction: false,
+          aiProvider: "rule_based",
+        } as any);
+      }
       if (/contoh format/i.test(message || "")) {
         return res.json({
           reply: `📝 *Contoh Format Kas/Stok/HPP:*\n\n• Kas masuk: "kas masuk 500000 panen padi"\n• Kas keluar: "kas keluar 150000 beli urea"\n• Stok: "stok urea keluar 50 kg kios tani makmur"\n• HPP: "hitung hpp padi 2 hektar"\n• Saldo: "lihat saldo kas" / "cek sisa stok urea"`,
@@ -9428,8 +9457,8 @@ ATURAN HEMAT BIAYA: Berikan respon HANYA dalam JSON valid, padat, dan tanpa urai
         });
       }
       const erpWriteWords = /catat|masuk|keluar|tambah|input|simpan|hitung|keluarkan|masukkan/;
-      const erpReadCash = /saldo|cek kas|lihat kas|sisa kas|posisi kas/.test(erpLower) && !erpWriteWords.test(erpLower); // P1-22
-      const erpReadStock = /sisa stok|cek stok|stok tersedia|stok saat ini|stok saya|lihat stok|stok berapa|berapa stok|posisi stok/.test(erpLower) && !erpWriteWords.test(erpLower); // P1-12
+      const erpReadCash = /saldo|cek kas|lihat kas|sisa kas|posisi kas|rekap kas|rekap keuangan/.test(erpLower) && !erpWriteWords.test(erpLower); // P1-22
+      const erpReadStock = /sisa stok|cek stok|stok tersedia|stok saat ini|stok saya|lihat stok|stok berapa|berapa stok|posisi stok|rekap stok/.test(erpLower) && !erpWriteWords.test(erpLower); // P1-12
       if (erpReadCash || erpReadStock) {
         const erpScope = resolveErpScope(effPhone);
         if (erpReadCash) {

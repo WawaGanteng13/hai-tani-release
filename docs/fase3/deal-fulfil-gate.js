@@ -98,9 +98,11 @@ await sleep(1200);
 }
 await sleep(1200);
 
-// 3-4. Foto seller -> LOLOS (stub) + buyer FOTO_OK; caption jadwal tercatat.
-const px = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
-r = await post('/api/wa-media', { kind: 'image', base64: px, mimeType: 'image/png', senderPhone: S_FF, waId: 'wamid.test1', caption: 'kirim besok jam 9', filename: '' });
+// 3-4. Foto seller -> LOLOS (stub CI; foto tomat asli bila juri vision aktif) + buyer FOTO_OK; caption jadwal tercatat.
+let px = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+let pxMime = 'image/png';
+if (process.env.JUDGE_ON === '1') { try { px = fs.readFileSync(path.join(DIR, 'fixtures', 'tomat.jpg')).toString('base64'); pxMime = 'image/jpeg'; } catch { /* fixture hilang: stub */ } }
+r = await post('/api/wa-media', { kind: 'image', base64: px, mimeType: pxMime, senderPhone: S_FF, waId: 'wamid.test1', caption: 'kirim besok jam 9', filename: '' });
 await sleep(800);
 {
   const o = offer(oid);
