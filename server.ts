@@ -52,7 +52,15 @@ import { nextId } from "./lib/next-id";
 import { nextSheetRow } from "./lib/sheet-row";
 import { initSheetsSync, enqueueSheetSync, drainSheetsQueue, getSheetsStatus, getSheetsRemote } from "./lib/sheets-sync";
 import { buildDecisionPrompt, parseDecisionResponse } from "./lib/decision";
-import { mirrorUser, mirrorDoc, mirrorCollection, rowId, sessionWrite, sessionRead, sessionDelete, sessionsLoadAll } from "./lib/store";
+import { mirrorUser, mirrorDoc, mirrorCollection, rowId } from "./lib/store";
+import {
+  normalizePhone, toWaNumber, waMonth, isValidWaCoords, waLocationMapsUrl,
+  isIndonesiaCoords, parseQtyKg, parseRpPerKg, fmtRp, fmtKg, komMatch,
+  maskPhone, parseRupiah, parseQtySatuan, parseKg, matchNameInText,
+  parseIdNumber, isValidIsoDate, isValidMusim, cashSaldo,
+} from "./lib/util";
+import { initSession, readSessionAsync, sessionsHydrate, requireSession } from "./lib/session";
+import { registerAuthRoutes } from "./lib/routes/auth";
 import multer from "multer";
 
 dotenv.config();
@@ -1302,16 +1310,6 @@ async function buildKartuPdf(f: FarmerRecord): Promise<ArrayBuffer> {
 initPersistence();
 
 // Helper to normalize phone numbers for accurate matching (+62, 08, dashes, spaces)
-function normalizePhone(phone?: string): string {
-  const s = String(phone ?? "");
-  if (!s) return "";
-  let p = s.replace(/[^0-9]/g, "");
-  if (p.startsWith("62")) {
-    p = "0" + p.slice(2);
-  }
-  return p;
-}
-
 function findAdmin(phone?: string): AdminUser | undefined {
   const norm = normalizePhone(phone);
   if (!norm) return undefined;
@@ -1353,10 +1351,6 @@ function waQuotaSave(): void {
   while (months.length > 3) delete q.usage[months.shift() as string];
   writeJsonAtomic(WAQUOTA_FILE, q, "waquota_db.json");
   try { mirrorDoc("waquota", "current", q as any).catch(() => {}); } catch {}
-}
-function waMonth(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 interface WaNumber { id: string; label: string }
 let waNumbersCache: WaNumber[] | null = null;
@@ -1416,13 +1410,6 @@ function waCountSend(phoneId: string): void {
   q.usage[m] = q.usage[m] || {};
   q.usage[m][phoneId] = (q.usage[m][phoneId] || 0) + 1;
   waQuotaSave();
-}
-// 08xx/+62 campur → 62xxxxxxxxxx (format `to` Meta).
-function toWaNumber(phone?: string): string {
-  let p = String(phone || "").replace(/[^0-9]/g, "");
-  if (p.startsWith("0")) p = "62" + p.slice(1);
-  else if (/^8[0-9]{8,12}$/.test(p)) p = "62" + p;
-  return p;
 }
 type WaSendResult = { to: string; ok: boolean; messageId?: string; errorCode?: number; error?: string };
 async function waPostGraph(path: string, payload: Record<string, unknown>, timeoutMs = 8000): Promise<{ ok: boolean; json: any; status: number }> {
@@ -1713,13 +1700,19 @@ async function advanceFulfilToFoto(o: Offer): Promise<void> {
   saveOffersToDisk();
   const dry = process.env.DISABLE_WA_OUTBOUND === "true";
   const targets = o.lines.filter((l) => Number(l.alokasiKg) > 0);
+  // F3: kirim paralel (independen per petani), event tetap urut target.
+  const jobs: { farmerId: string; p: Promise<"text" | "template" | "none"> }[] = [];
   for (const l of (targets.length > 0 ? targets : o.lines)) {
     const f = farmersDb.find((x) => x.id === l.farmerId);
     if (!f || !f.noHp) continue;
-    const ch = await sendNotifyText(f.noHp, `Pesanan ${o.id} lanjut! Buyer sudah isi alamat. Kirim FOTO barang ${o.komoditas} ${fmtKg(Number(l.alokasiKg) || Number(o.qtyKg))} + jam kirim, mis. "kirim besok jam 9".`, `${o.id} foto-request->${l.farmerId}`);
-    if (ch === "none") continue;
-    emitCanonicalEvent({ source: "wa-chat", entity: "offer", entityId: o.id, action: "notify", actor: "system", payload: { to: "farmer", phase: "foto-request", farmerId: l.farmerId, channel: ch, dry } });
+    jobs.push({ farmerId: l.farmerId, p: sendNotifyText(f.noHp, `Pesanan ${o.id} lanjut! Buyer sudah isi alamat. Kirim FOTO barang ${o.komoditas} ${fmtKg(Number(l.alokasiKg) || Number(o.qtyKg))} + jam kirim, mis. "kirim besok jam 9".`, `${o.id} foto-request->${l.farmerId}`).catch(() => "none" as const) });
   }
+  const channels = await Promise.all(jobs.map((j) => j.p));
+  jobs.forEach((j, i) => {
+    const ch = channels[i];
+    if (ch === "none") return;
+    emitCanonicalEvent({ source: "wa-chat", entity: "offer", entityId: o.id, action: "notify", actor: "system", payload: { to: "farmer", phase: "foto-request", farmerId: j.farmerId, channel: ch, dry } });
+  });
 }
 // Fulfil dibekukan (sengketa/batal tengah jalan): kabari buyer + seller + admin.
 async function notifyFulfilFrozen(o: Offer, byPhone: string): Promise<void> {
@@ -1800,7 +1793,7 @@ async function handleFulfilLocation(senderPhone: string, loc: { latitude: number
     saveOffersToDisk();
     const bU = fulfilFindUser(senderPhone);
     if (bU && bU.pendingAsk && bU.pendingAsk.offerId === asBuyer.id) { bU.pendingAsk = undefined; fulfilTouchUser(bU); }
-    await advanceFulfilToFoto(asBuyer).catch(() => {});
+    advanceFulfilToFoto(asBuyer).catch(() => {}); // F3: fire-and-forget (balasan tak butuh hasilnya)
     return `📍 *Lokasi pengiriman ${asBuyer.id} tercatat!*\n${mapsUrl}\n\nPetani kami minta kirim foto barang. Ketik "cek penawaran" untuk progres.`;
   }
   // (b) Seller teruskan titik ke buyer (pengiriman aktif).
@@ -2154,21 +2147,6 @@ function formatDuplicateAskPrompt(existing: FarmerRecord, draft: Partial<FarmerR
 // Format Meta: msg.type === "location", koordinat di msg.location.latitude /
 // msg.location.longitude (+ msg.location.name / .address opsional).
 // Definisi tunggal: validasi + URL Maps + tulis ke draf/record petani.
-function isValidWaCoords(lat: unknown, lng: unknown): boolean {
-  const la = Number(lat);
-  const ln = Number(lng);
-  if (!Number.isFinite(la) || !Number.isFinite(ln)) return false;
-  if (la < -90 || la > 90 || ln < -180 || ln > 180) return false;
-  if (la === 0 && ln === 0) return false; // Null Island = bukan lokasi nyata
-  return true;
-}
-function waLocationMapsUrl(lat: number, lng: number): string {
-  return `https://maps.google.com/?q=${Number(lat).toFixed(6)},${Number(lng).toFixed(6)}`;
-}
-// Bbox kasar Indonesia; di luar ini diterima tapi ditandai lemah (minta konfirmasi desa).
-function isIndonesiaCoords(lat: number, lng: number): boolean {
-  return Number(lat) >= -11 && Number(lat) <= 6 && Number(lng) >= 95 && Number(lng) <= 141;
-}
 // Tulis koordinat ShareLoc: petani terdaftar -> update record; tamu/belum
 // terdaftar -> simpan ke draf WA agar terbawa saat pendaftaran lengkap.
 function applyWaLocationToFarmer(
@@ -2418,52 +2396,6 @@ function syncLegacyCommodityFields(f: FarmerRecord): void {
 // Aturan Wawa: harga jual DITANYA dulu ke petani (tak pernah mengacu harga
 // pasar); cocok bila <= budget buyer; selisih masuk kas Hai Tani; stok
 // dilaporkan jujur apa adanya (kurang -> tawarkan agregasi multi-petani).
-function parseQtyKg(s: string): number | undefined {
-  const m = String(s || "").match(/(\d+(?:[.,]\d+)?)\s*(ton|kuintal|kwintal|kilogram|kg|kilo|t\b|kw\b)/i);
-  if (!m) return undefined;
-  const v = Number(m[1].replace(/\./g, "").replace(/,/g, "."));
-  if (!Number.isFinite(v) || v <= 0) return undefined;
-  const u = m[2].toLowerCase();
-  if (u.startsWith("ton") || u === "t") return v * 1000;
-  if (u.startsWith("ku") || u.startsWith("kw")) return v * 100;
-  return v;
-}
-// "50000", "50.000", "50rb", "8,5rb", "Rp 8.500/kg" -> rupiah per kg.
-// Tolak di luar 100..2.000.000 agar qty ("10 kg") tak terbaca sebagai harga.
-// Klausa ke-4: kata komoditas boleh di antara keyword dan angka
-// ("jual agave 50000 per kg") — angka WAJIB diikuti penanda satuan harga
-// (rb/ribu/k//kg/per kg) agar qty ("jual 500 kg") tak salah baca.
-function parseRpPerKg(s: string): number | undefined {
-  const t = String(s || "").toLowerCase();
-  const clause = t.match(/(?:harga|budget|jual|tawar|minta|deal)\s*(?:rp\.?|rupiah)?\s*([\d.,]+)\s*(rb|ribu|k\b)?/)
-    || t.match(/(?:rp\.?|rupiah)\s*([\d.,]+)\s*(rb|ribu|k\b)?/)
-    || t.match(/([\d.,]+)\s*(rb|ribu)\b/)
-    || t.match(/\b(?:jual|tawar|minta|harga|budget|deal)\b[\s\S]{0,40}?([\d.,]+)\s*(rb|ribu|k\b|\/kg|per\s?kg)/)
-    || t.match(/^\s*([\d.,]+)\s*(\/kg|per\s?kg|\bkg\b)?\s*$/);
-  if (!clause) return undefined;
-  let v = Number(clause[1].replace(/\./g, "").replace(/,/g, "."));
-  if (!Number.isFinite(v) || v <= 0) return undefined;
-  if (clause[2] && /^(rb|ribu|k)$/.test(clause[2].trim())) v = v * 1000;
-  if (v < 100 || v > 2000000) return undefined;
-  return Math.round(v);
-}
-function fmtRp(n: number): string {
-  return `Rp${Number(n || 0).toLocaleString("id-ID")}`;
-}
-function fmtKg(kg: number): string {
-  const v = Number(kg || 0);
-  if (v >= 1000) {
-    const ton = v / 1000;
-    return `${Number.isInteger(ton) ? String(ton) : ton.toLocaleString("id-ID")} ton`;
-  }
-  return `${v.toLocaleString("id-ID")} kg`;
-}
-function komMatch(a: string, b: string): boolean {
-  const x = String(a || "").toLowerCase().trim();
-  const y = String(b || "").toLowerCase().trim();
-  if (!x || !y) return false;
-  return x.includes(y) || y.includes(x);
-}
 // Kandidat jujur: baris KMD AKTIF/PANEN yang namanya cocok + stok siap > 0.
 function findStockCandidates(komoditas: string, excludeFarmerId?: string): FarmerCommodity[] {
   return komoditasDb.filter(
@@ -3811,11 +3743,6 @@ function escHtml(s: unknown): string {
 function escAttr(s: unknown): string {
   return escHtml(s).replace(/[\r\n]+/g, " ");
 }
-function maskPhone(hp: unknown): string {
-  const s = String(hp || "");
-  return s.length > 4 ? s.slice(0, -4).replace(/[0-9]/g, "•") + s.slice(-4) : "••••";
-}
-
 // ---------- Canonical event log (sumber data training; PII termasking) ----------
 let eventsDb: any[] = [];
 function emitCanonicalEvent(e: {
@@ -3932,57 +3859,7 @@ function detectErpIntent(
   return null;
 }
 
-function parseRupiah(text: string): number | undefined {
-  const t = String(text || "").toLowerCase();
-  const mult: Record<string, number> = { miliar: 1e9, milyar: 1e9, juta: 1e6, jt: 1e6, ribu: 1e3, rb: 1e3 };
-  const m = t.match(/([\d][\d.,]*)\s*(miliar|milyar|juta|jt|ribu|rb)\b/);
-  if (m) {
-    const n = parseIdNumber(m[1]);
-    if (n !== undefined) return Math.round(n * (mult[m[2]] || 1));
-  }
-  const rp = t.match(/\brp\b\.?\s*([\d][\d.,]*)/);
-  if (rp) {
-    const n = parseIdNumber(rp[1]);
-    if (n !== undefined) return Math.round(n);
-  }
-  const bare = [...t.matchAll(/[\d][\d.,]*/g)].map((x) => x[0]);
-  if (bare.length === 1) {
-    const n = parseIdNumber(bare[0]);
-    if (n !== undefined) return Math.round(n);
-  }
-  return undefined;
-}
-
-function parseQtySatuan(text: string): { qty?: number; satuan?: string } {
-  const m = String(text || "").toLowerCase().match(/([\d][\d.,]*)\s*(sak|kg|kilogram|liter|botol|bungkus|pak|unit|karung|ton)\b/);
-  if (!m) return {};
-  const qty = parseIdNumber(m[1]);
-  if (qty === undefined) return {};
-  const unitMap: Record<string, string> = { kilogram: "kg", karung: "sak" };
-  const satuan = unitMap[m[2]] || m[2];
-  if (satuan === "ton") return { qty: Math.round(qty * 1000 * 100) / 100, satuan: "kg" };
-  return { qty: Math.round(qty * 100) / 100, satuan };
-}
-
-function parseKg(text: string): number | undefined {
-  const m = String(text || "").toLowerCase().match(/([\d][\d.,]*)\s*(ton|kg|kilo|kwintal|kuintal|kw)\b/);
-  if (!m) return undefined;
-  const n = parseIdNumber(m[1]);
-  if (n === undefined) return undefined;
-  const mult = m[2] === "ton" ? 1000 : m[2].startsWith("k") && m[2] !== "kg" && m[2] !== "kilo" ? 100 : 1;
-  return Math.round(n * mult * 100) / 100;
-}
-
-// Identitas pemilik dari nomor pengirim, atau dari nama/noHp yang disebut di teks (admin)
-function matchNameInText(lower: string, name: string): boolean {
-  const n = (name || "").toLowerCase().trim();
-  if (!n) return false;
-  // Nama lengkap disebut utuh, atau >=2 kata khas (>=4 huruf) muncul di teks.
-  // Mencegah nama kios panjang ("Kios Pupuk Lengkap ...") tak pernah cocok.
-  if (lower.includes(n)) return true;
-  const words = n.split(/[^a-z]+/).filter((w) => w.length >= 4);
-  return words.filter((w) => lower.includes(w)).length >= 2;
-}
+// F3: parseRupiah/parseQtySatuan/parseKg/matchNameInText pindah ke lib/util.ts
 
 function resolveChatFarmer(senderPhone: string | undefined, text: string): FarmerRecord | null {
   const scope = resolveErpScope(senderPhone);
@@ -4105,19 +3982,7 @@ function extractHppFromText(text: string, existing: HppChatDraft = {}): { extrac
   return { extracted: ext, hasMinimumData };
 }
 
-function parseIdNumber(raw: string): number | undefined {
-  let num = String(raw || "").trim();
-  if (!num) return undefined;
-  if (num.includes(",")) {
-    // "1.500.000,75" / "2,5": titik = ribuan, koma = desimal
-    num = num.replace(/\./g, "").replace(",", ".");
-  } else if (/^\d{1,3}(\.\d{3})+$/.test(num)) {
-    // "1.500.000" / "1.500": grup tepat 3 digit = pemisah ribuan
-    num = num.replace(/\./g, "");
-  } // satu titik non-ribuan ("1.5") dibiarkan sebagai desimal
-  const n = parseFloat(num);
-  return Number.isFinite(n) && n > 0 ? n : undefined;
-}
+// F3: parseIdNumber pindah ke lib/util.ts
 
 // ---------- ERP Chat: kelengkapan + prompt (cerminan formatIncompleteFarmerPrompt) ----------
 function checkCashCompleteness(d: Partial<CashTransaction> & { farmerId?: string }): { isComplete: boolean; missingFields: string[] } {
@@ -5116,105 +4981,11 @@ function csvCell(val: any): string {
   return `"${str}"`;
 }
 
-// ---------- Auth sesi dashboard (SESSION_KEY_HEX bersama bila ada; fallback file lokal) ----------
-const SESSION_KEY_FILE = `${DATA_DIR}/.session-key`;
-function sessionKey(): Buffer {
-  const hex = String(process.env.SESSION_KEY_HEX || "").trim();
-  if (/^[a-f0-9]{64}$/i.test(hex)) return Buffer.from(hex, "hex");
-  try {
-    if (!fs.existsSync(SESSION_KEY_FILE)) {
-      fs.writeFileSync(SESSION_KEY_FILE, crypto.randomBytes(32).toString("hex"), { mode: 0o600 });
-    }
-    return Buffer.from(fs.readFileSync(SESSION_KEY_FILE, "utf-8").trim(), "hex");
-  } catch {
-    return Buffer.from("tani-ai-dev-fallback-key-32b!!xxxxxxxx".slice(0, 32));
-  }
-}
-const sessions = new Map<string, { adminId: string; exp: number }>();
-function mintSession(adminId: string): string {
-  const sid = crypto.randomBytes(16).toString("hex");
-  const sig = crypto.createHmac("sha256", sessionKey()).update(sid).digest("hex");
-  const rec = { adminId, exp: Date.now() + 12 * 3600e3 };
-  sessions.set(sid, rec);
-  try { sessionWrite(sid, rec).catch(() => {}); } catch {}
-  return `${sid}.${sig}`;
-}
-// F2: sesi lintas-instance. Map memori tetap jalur cepat; Firestore cadangan
-// saat miss (restart/instance lain). Sliding-exp ditulis balik maks 1x/jam.
-async function readSessionAsync(req: any): Promise<{ adminId: string } | null> {
-  const m = String(req.headers?.cookie || "").match(/tani_sid=([a-f0-9]{32})\.([a-f0-9]{64})/);
-  if (!m) return null;
-  if (crypto.createHmac("sha256", sessionKey()).update(m[1]).digest("hex") !== m[2]) return null;
-  const now = Date.now();
-  let s = sessions.get(m[1]);
-  if (!s) {
-    const remote = await sessionRead(m[1]);
-    if (!remote || remote.exp < now) {
-      sessions.delete(m[1]);
-      if (remote) try { sessionDelete(m[1]).catch(() => {}); } catch {}
-      return null;
-    }
-    s = { adminId: remote.adminId, exp: remote.exp };
-    sessions.set(m[1], s);
-  }
-  if (s.exp < now) {
-    sessions.delete(m[1]);
-    try { sessionDelete(m[1]).catch(() => {}); } catch {}
-    return null;
-  }
-  if (s.exp - now < 11 * 3600e3) {
-    s.exp = now + 12 * 3600e3;
-    try { sessionWrite(m[1], s).catch(() => {}); } catch {}
-  }
-  return { adminId: s.adminId };
-}
-async function sessionsHydrate(): Promise<void> {
-  try {
-    const all = await sessionsLoadAll();
-    const now = Date.now();
-    let n = 0;
-    for (const r of all) {
-      if (r.exp > now) { sessions.set(r.sid, { adminId: r.adminId, exp: r.exp }); n++; }
-    }
-    if (n > 0) console.log(`[Store] hidrasi ${n} sesi dari Firestore.`);
-  } catch {}
-}
-function requireSession(roles?: string[]) {
-  return (req: any, res: any, next: any) => {
-    readSessionAsync(req).then((s) => {
-      const adm = s ? adminsDb.find((a) => a.id === s.adminId) : undefined;
-      if (!adm || !adm.aktif) return res.status(401).json({ error: "Butuh login admin." });
-      (req as any).sessionAdmin = adm;
-      if (roles && roles.length && !roles.includes(adm.role)) {
-        return res.status(403).json({ error: "Peran tidak diizinkan." });
-      }
-      next();
-    }).catch(next);
-  };
-}
+// F3: sesi dashboard pindah ke lib/session.ts (initSession di startServer).
 
-function isValidIsoDate(s: any): boolean {
-  if (typeof s !== "string" || !s) return false;
-  const t = Date.parse(s);
-  return !Number.isNaN(t);
-}
+// F3: isValidIsoDate/isValidMusim pindah ke lib/util.ts
 
-function isValidMusim(s: any): boolean {
-  if (s === undefined || s === null || s === "") return true;
-  return typeof s === "string" && /^MT-\d{4}-\d+$/.test(s.trim());
-}
-
-function cashSaldo(rows: CashTransaction[]): { masuk: number; keluar: number; saldo: number; perKategori: Record<string, number> } {
-  let masuk = 0;
-  let keluar = 0;
-  const perKategori: Record<string, number> = {};
-  for (const r of rows) {
-    if (r.jenis === "MASUK") masuk += r.jumlahRp;
-    else keluar += r.jumlahRp;
-    perKategori[r.kategori] = (perKategori[r.kategori] || 0) + r.jumlahRp;
-  }
-  return { masuk, keluar, saldo: masuk - keluar, perKategori };
-}
+// F3: cashSaldo pindah ke lib/util.ts
 
 function stockSaldo(supplierId: string, produk?: string): Array<{ produk: string; satuan: string; saldo: number }> {
   const norm = (p: string) => p.toLowerCase().trim();
@@ -5803,62 +5574,11 @@ export function createServerApp() {
   }
 
   // Auth sesi dashboard: setup password sekali, login/logout, identitas sesi.
-  app.post("/api/auth/setup-password", async (req, res) => {
-    const { noHp, password } = req.body || {};
-    if (!noHp || !String(password || "").trim() || String(password).length < 8) {
-      return res.status(400).json({ error: "noHp + password ≥8 karakter wajib." });
-    }
-    const anyHash = adminsDb.some((a: any) => (a as any).passwordHash);
-    const target = findAdmin(noHp);
-    if (!target) return res.status(404).json({ error: "Admin tidak dikenal." });
-    if ((target as any).passwordHash) return res.status(400).json({ error: "Password sudah diset." });
-    if (anyHash) {
-      const s = await readSessionAsync(req);
-      const me = s ? adminsDb.find((a) => a.id === s.adminId) : undefined;
-      if (!me || !me.aktif || (me.role !== "ADMIN_UTAMA" && me.role !== "SUPER_ADMIN")) {
-        return res.status(403).json({ error: "Hanya Admin Utama bersesi boleh mereset password." });
-      }
-    } else if (!requireRequesterAdmin(req.body, (req as any).sessionAdmin).ok) {
-      return res.status(403).json({ error: "Butuh pengesah admin (migrasi satu-kali)." });
-    }
-    const salt = crypto.randomBytes(8).toString("hex");
-    (target as any).passwordHash = `${salt}:${crypto.scryptSync(String(password), salt, 32).toString("hex")}`;
-    saveAdminsToDisk();
-    return res.json({ success: true });
-  });
-  app.post("/api/auth/login", (req, res) => {
-    const { noHp, password } = req.body || {};
-    const adm = findAdmin(noHp);
-    const [salt, hash] = String((adm as any)?.passwordHash || "").split(":");
-    let ok = false;
-    try {
-      ok = !!adm && !!salt && !!hash && crypto.timingSafeEqual(
-        Buffer.from(hash, "hex"),
-        crypto.scryptSync(String(password || ""), salt, 32),
-      );
-    } catch { ok = false; }
-    if (!ok) return res.status(401).json({ error: "No HP / password salah." });
-    const proto1 = String(req.headers?.["x-forwarded-proto"] || "").split(",")[0].trim();
-    const lax1 = proto1 === "https" ? "; SameSite=None; Secure" : "; SameSite=Lax";
-    res.setHeader("Set-Cookie", `tani_sid=${mintSession(adm.id)}; HttpOnly${lax1}; Path=/; Max-Age=43200`);
-    return res.json({ success: true, nama: adm.nama, role: adm.role });
-  });
-  app.post("/api/auth/logout", (req, res) => {
-    const m = String(req.headers?.cookie || "").match(/tani_sid=([a-f0-9]{32})\./);
-    if (m) {
-      sessions.delete(m[1]);
-      try { sessionDelete(m[1]).catch(() => {}); } catch {}
-    }
-    const proto2 = String(req.headers?.["x-forwarded-proto"] || "").split(",")[0].trim();
-    const lax2 = proto2 === "https" ? "; SameSite=None; Secure" : "; SameSite=Lax";
-    res.setHeader("Set-Cookie", `tani_sid=; HttpOnly${lax2}; Path=/; Max-Age=0`);
-    return res.json({ success: true });
-  });
-  app.get("/api/auth/me", async (req, res) => {
-    const s = await readSessionAsync(req);
-    const adm = s ? adminsDb.find((a) => a.id === s.adminId) : undefined;
-    if (!adm || !adm.aktif) return res.status(401).json({ error: "Belum login." });
-    return res.json({ id: adm.id, nama: adm.nama, role: adm.role, noHp: adm.noHp });
+  registerAuthRoutes(app, {
+    getAdmins: () => adminsDb,
+    findAdmin,
+    saveAdmins: saveAdminsToDisk,
+    requireRequesterAdmin,
   });
 
   // POST add new admin phone number
@@ -8811,7 +8531,7 @@ ATURAN HEMAT BIAYA: Berikan respon HANYA dalam JSON valid, padat, dan tanpa urai
             oF.updatedAt = new Date().toISOString();
             saveOffersToDisk();
             clearAsk();
-            await advanceFulfilToFoto(oF).catch(() => {});
+            advanceFulfilToFoto(oF).catch(() => {}); // F3: fire-and-forget (balasan tak butuh hasilnya)
             return nogoReply(`📍 *Alamat tercatat untuk ${oF.id}.*\n${oF.alamatKirim}\n\nPetani kami minta kirim foto barang. Ketik "cek penawaran" untuk progres.`, ["Cek Penawaran"]);
           }
           return nogoReply(`📍 *Alamat kirim ke mana untuk ${oF.id}?* Balas alamat lengkap (atau bagikan Share Location). Ketik "batalkan" untuk keluar.`);
@@ -9055,13 +8775,16 @@ ATURAN HEMAT BIAYA: Berikan respon HANYA dalam JSON valid, padat, dan tanpa urai
             return { phone: String(f?.noHp || ""), label: l.farmerId };
           }).filter((t) => !!t.phone)
           : [{ phone: oL.buyerPhone, label: "buyer" }];
+        // F3: kirim paralel (independen per target), hitung + event tetap urut.
+        const locOk: boolean[] = await Promise.all(targets.map((t) =>
+          dryL ? Promise.resolve(true) : sendWaLocation(t.phone, la as number, ln as number, `Lokasi untuk ${oL.id}`, "Diteruskan via Hai Tani").then((r) => !!r.ok).catch(() => false),
+        ));
         let sentN = 0;
-        for (const t of targets) {
-          const okL = dryL ? true : (await sendWaLocation(t.phone, la as number, ln as number, `Lokasi untuk ${oL.id}`, "Diteruskan via Hai Tani").catch(() => ({ ok: false } as any))).ok;
-          if (okL) {
-            sentN++;
-            emitCanonicalEvent({ source: "wa-chat", entity: "offer", entityId: oL.id, action: "notify", actor: "system", payload: { to: t.label === "buyer" ? "buyer" : "farmer", phase: "lokasi-forward-cmd", channel: dryL ? "dry" : "location", dry: dryL } });
-          }
+        for (let ti = 0; ti < targets.length; ti++) {
+          if (!locOk[ti]) continue;
+          sentN++;
+          const t = targets[ti];
+          emitCanonicalEvent({ source: "wa-chat", entity: "offer", entityId: oL.id, action: "notify", actor: "system", payload: { to: t.label === "buyer" ? "buyer" : "farmer", phase: "lokasi-forward-cmd", channel: dryL ? "dry" : "location", dry: dryL } });
         }
         if (sentN === 0) return nogoReply(`ⓘ Lokasi ${oL.id} gagal diteruskan. Coba lagi.`);
         return nogoReply(`📍 Lokasi Anda diteruskan ke ${targets.map((t) => t.label).join(", ")} untuk ${oL.id}.${dryL ? " (mode uji: tanpa kirim WA)" : ""}`);
@@ -11494,6 +11217,7 @@ BATASAN & ATURAN PANJANG JAWABAN (HEMAT TOKEN):
 
 async function startServer() {
   loadEventsDb();
+  initSession({ dataDir: DATA_DIR, findAdminById: (id) => adminsDb.find((a) => a.id === id) });
   await sessionsHydrate();
   const app = createServerApp();
   // Cloud Run menyuntik PORT (default 8080); SMOKE_PORT tetap prioritas (CI/smoke lokal).
