@@ -46,11 +46,15 @@ gcloud storage buckets create gs://<BUCKET> --location=asia-southeast2 \
 #   -Body '{"versioning":{"enabled":true}}'
 gcloud storage buckets update gs://<BUCKET> --versioning
 
-# Seed dari prod lokal (PC): semua JSON KECUALI .session-key (sesi baru saja)
-gcloud storage cp D:\PindahanDariC\Users\USER\Downloads\remix-taniai-extracted\data\*.json gs://<BUCKET>/ --project=<PROJECT>
+# Seed dari prod lokal (PC): HANYA file *_db.json (allowlist).
+# JANGAN pakai *.json mentah: pernah menyeret gcp-service-account.json
+# (kunci privat!) ke bucket. .session-key jangan ikut (sesi baru saja).
+gcloud storage cp D:\PindahanDariC\Users\USER\Downloads\remix-taniai-extracted\data\*_db.json gs://<BUCKET>/ --project=<PROJECT>
 ```
 
 Catatan: `admins_db.json` ikut tersalin agar password dashboard tetap sama.
+Kredensial Sheets (bila dipakai) WAJIB via secret `GOOGLE_SERVICE_ACCOUNT_JSON`
+(env), bukan file di bucket — lihat langkah 3 opsional.
 
 ## 2. Service account + IAM
 
@@ -67,10 +71,10 @@ gcloud storage buckets add-iam-policy-binding gs://<BUCKET> \
 
 ## 3. Secret (Secret Manager)
 
-Minimal 4 (nilai = isi .env prod; JANGAN commit):
+Minimal 6 (nilai = isi .env prod; JANGAN commit):
 
 ```bash
-for s in haitani-gemini-key haitani-wa-token haitani-wa-appsecret haitani-forward-secret; do
+for s in haitani-gemini-key haitani-wa-token haitani-wa-appsecret haitani-forward-secret haitani-monitor-secret haitani-session-key; do
   gcloud secrets create $s --replication-policy=automatic --project=<PROJECT>
 done
 # Isi tiap secret (tempel nilai saat diminta, tanpa newline):
@@ -78,9 +82,14 @@ done
 #   WHATSAPP_ACCESS_TOKEN  -> haitani-wa-token
 #   WHATSAPP_APP_SECRET    -> haitani-wa-appsecret
 #   FORWARD_SECRET         -> haitani-forward-secret
+#   MONITOR_SECRET         -> haitani-monitor-secret (acak 32+ char)
+#   SESSION_KEY_HEX        -> haitani-session-key (64 hex acak, kunci HMAC sesi;
+#                             WAJIB sama di semua instance — generate sekali:
+#                             node -e "process.stdout.write(require('crypto').randomBytes(32).toString('hex'))"
+#                             lalu pipe ke `versions add --data-file=-`)
 printf '%s' '<NILAI>' | gcloud secrets versions add haitani-gemini-key --data-file=- --project=<PROJECT>
-# ... ulangi untuk 3 lainnya, lalu beri akses baca ke SA:
-for s in haitani-gemini-key haitani-wa-token haitani-wa-appsecret haitani-forward-secret; do
+# ... ulangi untuk 5 lainnya, lalu beri akses baca ke SA:
+for s in haitani-gemini-key haitani-wa-token haitani-wa-appsecret haitani-forward-secret haitani-monitor-secret haitani-session-key; do
   gcloud secrets add-iam-policy-binding $s --member=serviceAccount:$SA \
     --role=roles/secretmanager.secretAccessor --project=<PROJECT>
 done
@@ -96,9 +105,11 @@ Jalur A — Console (tanpa install apa pun):
 
 1. Cloud Run > Create Service > **Continuously deploy from a repository** >
    hubungkan repo GitHub `hai-tani-release` > Dockerfile (file `Dockerfile`).
-2. Region `asia-southeast2`, CPU 1, memori 1Gi, min 1 / maks 3 instance.
+2. Region `asia-southeast2`, CPU 1, memori 1Gi, min 1 / maks 1 instance
+   saat cutover (naikkan ke 2 setelah langkah 9 terverifikasi).
 3. Variables: `NODE_ENV=production`, `DATA_DIR=/mnt/data`,
-   `INTENT_ENGINE=gemini`. Secrets: 4 secret langkah 3 (mount sbg env).
+   `INTENT_ENGINE=gemini`, `STORE_BACKEND=dual`, `FIRESTORE_DB=haitani`.
+   Secrets: 6 secret langkah 3 (mount sbg env).
 4. Volume: tambah GCS `gs://<BUCKET>` di `/mnt/data`, service account
    `haitani-run`. Allow unauthenticated. Create.
 
@@ -138,6 +149,41 @@ gcloud run services update haitani-backend --region=asia-southeast2 \
 - [ ] Pesan WA 1-on-1 dibalas < 8 dtk (2 kali: hangat + dingin).
 - [ ] Spreadsheet write-behind terisi (bila GOOGLE_* dikonfigurasi).
 - [ ] Billing: budget alert 50/90/100% aktif.
+
+## 8. Monitor kuota AI (Cloud Scheduler, sebagai kode)
+
+Probe harian `GET /api/ai-status?alert=1` + alert WA ke super admin bila gagal:
+
+```bash
+# MONITOR_SECRET = nilai secret haitani-monitor-secret (baca sekali, jangan commit)
+gcloud scheduler jobs create http haitani-ai-watch \
+  --location=asia-southeast2 --schedule='0 0 * * *' --time-zone='Asia/Jakarta' \
+  --uri='https://haitani-backend-b3tmozcflq-et.a.run.app/api/ai-status?alert=1' \
+  --http-method=GET \
+  --headers='x-tani-monitor-secret=<MONITOR_SECRET>' \
+  --project=<PROJECT>
+# Uji manual: gcloud scheduler jobs run haitani-ai-watch --location=asia-southeast2
+```
+
+## 9. Cutover multi-instance (pasca dual-write)
+
+Urutan aman (jangan dibalik):
+
+1. Impor snapshot bucket ke Firestore (DB masih kosong — aman menimpa):
+   `$env:DATA_DIR='<TMP>'; gcloud storage cp gs://<BUCKET>/*_db.json $env:DATA_DIR/`
+   lalu `node scripts/firestore-import.cjs` (ADC: `FIRESTORE_PROJECT=<PROJECT>`
+   bila perlu; JANGAN set `FIRESTORE_EMULATOR_HOST`).
+2. Deploy dual (`cloudbuild.yaml`: `STORE_BACKEND=dual`, secret ke-6,
+   maks tetap 1). Dual-write best-effort menimpa impor dengan data terkini.
+3. Verifikasi: `GET /api/health` ok; login dashboard + `/api/auth/me` 200;
+   unduh ulang snapshot segar ke `<TMP2>` lalu
+   `$env:DATA_DIR='<TMP2>'; node scripts/firestore-compare.cjs` → IDENTIK.
+   Catatan: admin wajib login ulang sekali (sesi lama tak terbawa).
+4. Bump: `gcloud run services update haitani-backend
+   --region=asia-southeast2 --max-instances=2`; uji login + `/api/auth/me`
+   berulang (trafik tersebar ke 2 instance — semua harus 200).
+5. Rollback: bila gagal, alihkan traffic ke revisi lama (1 instance)
+   — JSON tetap sumber kebenaran, Firestore boleh diabaikan.
 
 ## Biaya & guard
 

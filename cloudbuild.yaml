@@ -38,19 +38,19 @@ steps:
       - --cpu=1
       - --memory=1Gi
       - --min-instances=${_MIN_INSTANCES}
-      # Satu penulis: JSON read-modify-write tak aman multi-instance.
-      # Naikkan lagi setelah migrasi Firestore.
+      # Cutover: tetap 1 instance saat deploy dual-write pertama.
+      # Naikkan ke 2 setelah verifikasi dual (lihat runbook langkah 9).
       - --max-instances=1
       - --add-volume=name=haitani-data,type=cloud-storage,bucket=${_DATA_BUCKET}
       - --add-volume-mount=volume=haitani-data,mount-path=/mnt/data
       # ^;^ = pemisah custom: nilai CORS_ORIGINS mengandung koma.
       - >-
-        --set-env-vars=^;^NODE_ENV=production;DATA_DIR=/mnt/data;INTENT_ENGINE=gemini;REQUIRE_DATA_SEED=true;
+        --set-env-vars=^;^NODE_ENV=production;DATA_DIR=/mnt/data;INTENT_ENGINE=gemini;REQUIRE_DATA_SEED=true;STORE_BACKEND=dual;FIRESTORE_DB=haitani;
         APP_URL=https://haitani-backend-b3tmozcflq-et.a.run.app;
         KARTU_PUBLIC_BASE=https://haitani-backend-b3tmozcflq-et.a.run.app;
         CORS_ORIGINS=https://haitani.my.id,https://www.haitani.my.id
       - >-
-        --update-secrets=GEMINI_API_KEY=haitani-gemini-key:latest,WHATSAPP_ACCESS_TOKEN=haitani-wa-token:latest,WHATSAPP_APP_SECRET=haitani-wa-appsecret:latest,FORWARD_SECRET=haitani-forward-secret:latest,MONITOR_SECRET=haitani-monitor-secret:latest
+        --update-secrets=GEMINI_API_KEY=haitani-gemini-key:latest,WHATSAPP_ACCESS_TOKEN=haitani-wa-token:latest,WHATSAPP_APP_SECRET=haitani-wa-appsecret:latest,FORWARD_SECRET=haitani-forward-secret:latest,MONITOR_SECRET=haitani-monitor-secret:latest,SESSION_KEY_HEX=haitani-session-key:latest
 images:
   - ${_REGION}-docker.pkg.dev/$PROJECT_ID/haitani/${_SERVICE}:$BUILD_ID
   - ${_REGION}-docker.pkg.dev/$PROJECT_ID/haitani/${_SERVICE}:latest

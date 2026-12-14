@@ -8,6 +8,7 @@ import dotenv from "dotenv";
 import QRCode from "qrcode";
 import { jsPDF } from "jspdf";
 import { GoogleGenAI } from "@google/genai";
+import ffmpegPath from "ffmpeg-static";
 import {
   INITIAL_FARMERS,
   INITIAL_COMMODITIES,
@@ -51,6 +52,7 @@ import { nextId } from "./lib/next-id";
 import { nextSheetRow } from "./lib/sheet-row";
 import { initSheetsSync, enqueueSheetSync, drainSheetsQueue, getSheetsStatus, getSheetsRemote } from "./lib/sheets-sync";
 import { buildDecisionPrompt, parseDecisionResponse } from "./lib/decision";
+import { mirrorUser, mirrorDoc, mirrorCollection, rowId, sessionWrite, sessionRead, sessionDelete, sessionsLoadAll } from "./lib/store";
 import multer from "multer";
 
 dotenv.config();
@@ -786,6 +788,7 @@ function initPersistence() {
         if ((u as { role?: string }).role === "TENGKULAK") {
           u.role = "BUYER";
           migrated++;
+          try { mirrorUser(u).catch(() => {}); } catch {}
         }
       }
       for (const s of suppliersDb) {
@@ -819,8 +822,23 @@ function writeJsonAtomic(file: string, data: unknown, label: string) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
     const tmp = `${file}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), "utf-8");
+    // F1-durability: fsync isi + direktori agar rename tahan crash/restart.
+    // (GCS Fuse boleh mengabaikan fsync; di POSIX lokal ini jaminan nyata.)
+    // Catatan: semua baca/tulis di sini sinkron, jadi dalam SATU instance
+    // tak ada interleaving event-loop — mutex tak menambah apa pun.
+    // Multi-instance tetap dilarang (max-instances=1) sampai migrasi Firestore.
+    const fd = fs.openSync(tmp, "w");
+    try {
+      fs.writeFileSync(fd, JSON.stringify(data, null, 2), "utf-8");
+      try { fs.fsyncSync(fd); } catch {}
+    } finally {
+      fs.closeSync(fd);
+    }
     fs.renameSync(tmp, file);
+    try {
+      const dfd = fs.openSync(path.dirname(file), "r");
+      try { fs.fsyncSync(dfd); } catch {} finally { try { fs.closeSync(dfd); } catch {} }
+    } catch {}
   } catch (err) {
     console.error(`[Storage] Gagal menyimpan ${label}:`, err);
   }
@@ -889,26 +907,32 @@ function trainingSaveMedia(kind: "voice" | "image" | "document", buf: Buffer, mi
 // nextId: single source di ./lib/next-id (ada self-check).
 function saveFarmersToDisk() {
   writeJsonAtomic(FARMERS_FILE, farmersDb, "farmers_db.json");
+  try { mirrorCollection("farmers", farmersDb as any, rowId).catch(() => {}); } catch {}
 }
 
 function saveAdminsToDisk() {
   writeJsonAtomic(ADMINS_FILE, adminsDb, "admins_db.json");
+  try { mirrorCollection("admins", adminsDb as any, rowId).catch(() => {}); } catch {}
 }
 
 function saveSuppliersToDisk() {
   writeJsonAtomic(SUPPLIERS_FILE, suppliersDb, "suppliers_db.json");
+  try { mirrorCollection("suppliers", suppliersDb as any, rowId).catch(() => {}); } catch {}
 }
 
 function saveCashToDisk() {
   writeJsonAtomic(CASH_FILE, cashDb, "cash_db.json");
+  try { mirrorCollection("cash", cashDb as any, rowId).catch(() => {}); } catch {}
 }
 
 function saveStockToDisk() {
   writeJsonAtomic(STOCK_FILE, stockDb, "stock_db.json");
+  try { mirrorCollection("stock", stockDb as any, rowId).catch(() => {}); } catch {}
 }
 
 function saveHppToDisk() {
   writeJsonAtomic(HPP_FILE, hppDb, "hpp_db.json");
+  try { mirrorCollection("hpp", hppDb as any, rowId).catch(() => {}); } catch {}
 }
 
 function saveUsersToDisk() {
@@ -917,14 +941,17 @@ function saveUsersToDisk() {
 
 function saveKomoditasToDisk() {
   writeJsonAtomic(KOMODITAS_FILE, komoditasDb, "komoditas_db.json");
+  try { mirrorCollection("komoditas", komoditasDb as any, rowId).catch(() => {}); } catch {}
 }
 
 function saveOffersToDisk() {
   writeJsonAtomic(OFFERS_FILE, offersDb, "offers_db.json");
+  try { mirrorCollection("offers", offersDb as any, rowId).catch(() => {}); } catch {}
 }
 
 function saveFeedbackToDisk() {
   writeJsonAtomic(FEEDBACK_FILE, feedbackDb, "feedback_db.json");
+  try { mirrorCollection("feedback", feedbackDb as any, rowId).catch(() => {}); } catch {};
   // CSV audit append-only (selalu tulis-ulang ringan: skala kecil).
   try {
     const q = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
@@ -963,6 +990,7 @@ function logFeedback(phone: string, kategori: FeedbackKategori, pesan: string, k
 
 function saveDocumentsToDisk() {
   writeJsonAtomic(DOCUMENTS_FILE, documentsDb, "documents_db.json");
+  try { mirrorCollection("documents", documentsDb as any, rowId).catch(() => {}); } catch {}
 }
 
 // F8: parsing dokumen WA (PDF/DOCX/XLSX/CSV/TXT). Dynamic-import agar boot
@@ -1063,14 +1091,17 @@ function logDocument(phone: string, namaFile: string, tipe: string, ukuranByte: 
 
 function saveProductsToDisk() {
   writeJsonAtomic(PRODUCTS_FILE, productsDb, "products_db.json");
+  try { mirrorCollection("products", productsDb as any, rowId).catch(() => {}); } catch {}
 }
 
 function saveAffiliateToDisk() {
   writeJsonAtomic(AFFILIATE_FILE, affiliateDb, "affiliate_db.json");
+  try { mirrorCollection("affiliate", affiliateDb as any, rowId).catch(() => {}); } catch {}
 }
 
 function saveFruitToDisk() {
   writeJsonAtomic(FRUIT_FILE, fruitPricesDb, "fruit_db.json");
+  try { mirrorCollection("fruit", fruitPricesDb as any, rowId).catch(() => {}); } catch {}
 }
 
 function nextFruitId(): string {
@@ -1084,6 +1115,7 @@ function nextFruitId(): string {
 
 function saveNeedsToDisk() {
   writeJsonAtomic(NEEDS_FILE, needsDb, "needs_db.json");
+  try { mirrorCollection("needs", needsDb as any, rowId).catch(() => {}); } catch {}
 }
 
 function nextNeedId(): string {
@@ -1320,6 +1352,7 @@ function waQuotaSave(): void {
   const months = Object.keys(q.usage).sort();
   while (months.length > 3) delete q.usage[months.shift() as string];
   writeJsonAtomic(WAQUOTA_FILE, q, "waquota_db.json");
+  try { mirrorDoc("waquota", "current", q as any).catch(() => {}); } catch {}
 }
 function waMonth(): string {
   const d = new Date();
@@ -1447,6 +1480,29 @@ async function sendWaText(toRaw: string, body: string): Promise<WaSendResult> {
     const r = await waPostGraph("/messages", {
       to, type: "text", text: { body: String(body).slice(0, 4000), preview_url: false },
     });
+    return waResult(to, r);
+  } catch (err: any) {
+    return { to, ok: false, error: String((err && err.message) || err).slice(0, 200) };
+  }
+}
+// P-vn: audio (balasan VN) — upload dulu lalu kirim by ID (cermin sendWaImage).
+async function sendWaAudio(toRaw: string, buf: Buffer, mime: string): Promise<WaSendResult> {
+  const to = toWaNumber(toRaw);
+  if (!/^62[0-9]{8,13}$/.test(to)) return { to, ok: false, error: "nomor tujuan tidak valid" };
+  if (process.env.DISABLE_WA_OUTBOUND === "true") return { to, ok: false, error: "outbound dimatikan (smoke)" };
+  try {
+    const { token, phoneId } = waOutboundConfig();
+    if (!token || !phoneId) return { to, ok: false, error: "WHATSAPP_ACCESS_TOKEN belum dikonfigurasi" };
+    const form = new FormData();
+    form.append("messaging_product", "whatsapp");
+    form.append("file", new Blob([buf as any], { type: mime || "audio/ogg" }), "balasan.ogg");
+    const up = await fetch(`https://graph.facebook.com/${WA_GRAPH_VERSION}/${phoneId}/media`, {
+      method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form as any, signal: AbortSignal.timeout(20000),
+    });
+    const uj: any = await up.json().catch(() => null);
+    const mid = uj && uj.id ? String(uj.id) : "";
+    if (!up.ok || !mid) return { to, ok: false, errorCode: Number(uj?.error?.code) || undefined, error: String(uj?.error?.message || `upload HTTP ${up.status}`).slice(0, 200) };
+    const r = await waPostGraph("/messages", { to, type: "audio", audio: { id: mid } });
     return waResult(to, r);
   } catch (err: any) {
     return { to, ok: false, error: String((err && err.message) || err).slice(0, 200) };
@@ -1698,6 +1754,7 @@ function fulfilFindUser(phone: string): UserRecord | undefined {
 function fulfilTouchUser(u: UserRecord): void {
   u.updatedAt = new Date().toISOString();
   saveUsersToDisk();
+  try { mirrorUser(u).catch(() => {}); } catch {}
 }
 function pickFulfilFotoOffer(senderPhone: string): Offer | undefined {
   const hit = farmersDb.find((f) => normalizePhone(f.noHp) === normalizePhone(senderPhone));
@@ -2474,6 +2531,7 @@ function clearOfferAsks(offerId: string): void {
       u.pendingAsk = undefined;
       u.updatedAt = new Date().toISOString();
       changed = true;
+      try { mirrorUser(u).catch(() => {}); } catch {}
     }
   }
   if (changed) saveUsersToDisk();
@@ -3454,6 +3512,54 @@ Kembalikan HANYA format JSON valid tanpa tanda markdown:
     extracted: { ...scrubUnmentionedEstimates(parsed.extracted, parsed.transcription || ""), ...(ruleBased.extracted || {}) },
   };
 }
+// P-vn: teks -> suara (Gemini TTS, PCM 24kHz mono -> OGG/Opus via ffmpeg).
+const TTS_MODEL = "gemini-2.5-flash-preview-tts";
+const TTS_VOICE = "Kore";
+function encodeOpus(pcm: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    if (!ffmpegPath) return reject(new Error("ffmpeg tak tersedia"));
+    const out: Buffer[] = [];
+    let err = "";
+    const ff = spawn(String(ffmpegPath), [
+      "-y", "-v", "error",
+      "-f", "s16le", "-ar", "24000", "-ac", "1", "-i", "pipe:0",
+      "-c:a", "libopus", "-b:a", "32k", "-f", "ogg", "pipe:1",
+    ]);
+    const t = setTimeout(() => { try { ff.kill("SIGKILL"); } catch {} reject(new Error("ffmpeg timeout")); }, 20000);
+    ff.stdout.on("data", (c: Buffer) => out.push(Buffer.from(c)));
+    ff.stderr.on("data", (c: Buffer) => { err += String(c).slice(0, 300); });
+    ff.on("error", (e: any) => { clearTimeout(t); reject(e); });
+    ff.on("close", (code: number) => {
+      clearTimeout(t);
+      const ogg = Buffer.concat(out);
+      if (code === 0 && ogg.length > 0) resolve(ogg);
+      else reject(new Error("ffmpeg gagal: " + (err || ("exit " + code))));
+    });
+    ff.stdin.on("error", () => {});
+    ff.stdin.end(pcm);
+  });
+}
+async function synthesizeSpeech(text: string): Promise<{ buf: Buffer; mime: string }> {
+  const ai = getGemini();
+  if (!ai) throw new Error("kunci AI belum valid");
+  const say = String(text || "").replace(/[*_`#>\[\]()]/g, "").replace(/\s+/g, " ").trim().slice(0, 600);
+  if (!say) throw new Error("teks kosong");
+  const resp = await ai.models.generateContent({
+    model: TTS_MODEL,
+    contents: [{ role: "user", parts: [{ text: `Ucapkan kalimat berikut dalam Bahasa Indonesia dengan ramah dan jelas:\n${say}` }] }],
+    config: {
+      responseModalities: ["AUDIO"],
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: TTS_VOICE } } },
+      abortSignal: AbortSignal.timeout(25000),
+    } as any,
+  });
+  const parts: any[] = (resp as any)?.candidates?.[0]?.content?.parts || [];
+  const audioPart = parts.find((p) => p?.inlineData?.data);
+  const b64 = String(audioPart?.inlineData?.data || "");
+  if (!b64) throw new Error("TTS tanpa audio");
+  const ogg = await encodeOpus(Buffer.from(b64, "base64"));
+  return { buf: ogg, mime: "audio/ogg" };
+}
 // ---- Asisten agronomi agenik: retrieval korpus terverifikasi ----
 // Pola: keyword-gated (tanpa embedding) -> top-2 entri -> sitasi [REF-xxx] +
 // eskalasi PPL. Dipakai Q&A chat (via callUniversalAI), kalkulator pupuk,
@@ -3494,8 +3600,10 @@ function simpanKasusDiagnosa(c: { farmerId?: string; senderHash?: string; mediaP
     const arr = readJsonSafe<any[]>(DIAGNOSA_FILE, [], "diagnosa_db.json");
     const list = Array.isArray(arr) ? arr : [];
     const id = nextId("DG", list.map((x) => x?.id).filter(Boolean));
-    list.unshift({ id, ts: new Date().toISOString(), farmerId: c.farmerId || "", senderHash: c.senderHash || "", mediaPath: c.mediaPath || "", ringkasan: String(c.ringkasan || "").slice(0, 500), matchIds: c.matchIds || [], status: c.status });
+    const rec = { id, ts: new Date().toISOString(), farmerId: c.farmerId || "", senderHash: c.senderHash || "", mediaPath: c.mediaPath || "", ringkasan: String(c.ringkasan || "").slice(0, 500), matchIds: c.matchIds || [], status: c.status };
+    list.unshift(rec);
     writeJsonAtomic(DIAGNOSA_FILE, list, "diagnosa_db.json");
+    try { mirrorDoc("diagnosa", id, rec as any).catch(() => {}); } catch {}
     return id;
   } catch {
     return "";
@@ -3719,16 +3827,18 @@ function emitCanonicalEvent(e: {
     for (const k of ["noHp", "kontak", "senderPhone", "dicatatOleh", "generatedBy", "actor"]) {
       if (typeof payload[k] === "string" && payload[k]) payload[k] = maskPhone(payload[k]);
     }
-    eventsDb.unshift({
+    const evt = {
       eventId: `EVT-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${Date.now().toString(36)}`,
       ts: new Date().toISOString(),
       source: e.source, entity: e.entity, entityId: e.entityId,
       action: e.action,
       actor: typeof e.actor === "string" && e.actor ? maskPhone(e.actor) : "system",
       payload, schemaV: 1,
-    });
+    };
+    eventsDb.unshift(evt);
     if (eventsDb.length > 5000) eventsDb.length = 5000;
     writeJsonAtomic(`${DATA_DIR}/events_db.json`, eventsDb, "events_db.json");
+    try { mirrorDoc("events", evt.eventId, evt as any).catch(() => {}); } catch {}
     // Cermin Sheets write-behind: antrean <1ms, worker background yang mengirim.
     const sk = { farmer: "farmer", supplier: "supplier", cash: "cash", stock: "stock", commodity: "commodity", feedback: "feedback" }[(e.entity || "").toLowerCase()];
     if (sk) enqueueSheetSync(sk as "farmer" | "supplier" | "cash" | "stock" | "commodity", e.entityId);
@@ -5006,9 +5116,11 @@ function csvCell(val: any): string {
   return `"${str}"`;
 }
 
-// ---------- Auth sesi dashboard (tanpa dep baru; kunci di DATA_DIR, bukan .env) ----------
+// ---------- Auth sesi dashboard (SESSION_KEY_HEX bersama bila ada; fallback file lokal) ----------
 const SESSION_KEY_FILE = `${DATA_DIR}/.session-key`;
 function sessionKey(): Buffer {
+  const hex = String(process.env.SESSION_KEY_HEX || "").trim();
+  if (/^[a-f0-9]{64}$/i.test(hex)) return Buffer.from(hex, "hex");
   try {
     if (!fs.existsSync(SESSION_KEY_FILE)) {
       fs.writeFileSync(SESSION_KEY_FILE, crypto.randomBytes(32).toString("hex"), { mode: 0o600 });
@@ -5022,28 +5134,62 @@ const sessions = new Map<string, { adminId: string; exp: number }>();
 function mintSession(adminId: string): string {
   const sid = crypto.randomBytes(16).toString("hex");
   const sig = crypto.createHmac("sha256", sessionKey()).update(sid).digest("hex");
-  sessions.set(sid, { adminId, exp: Date.now() + 12 * 3600e3 });
+  const rec = { adminId, exp: Date.now() + 12 * 3600e3 };
+  sessions.set(sid, rec);
+  try { sessionWrite(sid, rec).catch(() => {}); } catch {}
   return `${sid}.${sig}`;
 }
-function readSession(req: any): { adminId: string } | null {
+// F2: sesi lintas-instance. Map memori tetap jalur cepat; Firestore cadangan
+// saat miss (restart/instance lain). Sliding-exp ditulis balik maks 1x/jam.
+async function readSessionAsync(req: any): Promise<{ adminId: string } | null> {
   const m = String(req.headers?.cookie || "").match(/tani_sid=([a-f0-9]{32})\.([a-f0-9]{64})/);
   if (!m) return null;
   if (crypto.createHmac("sha256", sessionKey()).update(m[1]).digest("hex") !== m[2]) return null;
-  const s = sessions.get(m[1]);
-  if (!s || s.exp < Date.now()) { sessions.delete(m[1]); return null; }
-  s.exp = Date.now() + 12 * 3600e3;
+  const now = Date.now();
+  let s = sessions.get(m[1]);
+  if (!s) {
+    const remote = await sessionRead(m[1]);
+    if (!remote || remote.exp < now) {
+      sessions.delete(m[1]);
+      if (remote) try { sessionDelete(m[1]).catch(() => {}); } catch {}
+      return null;
+    }
+    s = { adminId: remote.adminId, exp: remote.exp };
+    sessions.set(m[1], s);
+  }
+  if (s.exp < now) {
+    sessions.delete(m[1]);
+    try { sessionDelete(m[1]).catch(() => {}); } catch {}
+    return null;
+  }
+  if (s.exp - now < 11 * 3600e3) {
+    s.exp = now + 12 * 3600e3;
+    try { sessionWrite(m[1], s).catch(() => {}); } catch {}
+  }
   return { adminId: s.adminId };
+}
+async function sessionsHydrate(): Promise<void> {
+  try {
+    const all = await sessionsLoadAll();
+    const now = Date.now();
+    let n = 0;
+    for (const r of all) {
+      if (r.exp > now) { sessions.set(r.sid, { adminId: r.adminId, exp: r.exp }); n++; }
+    }
+    if (n > 0) console.log(`[Store] hidrasi ${n} sesi dari Firestore.`);
+  } catch {}
 }
 function requireSession(roles?: string[]) {
   return (req: any, res: any, next: any) => {
-    const s = readSession(req);
-    const adm = s ? adminsDb.find((a) => a.id === s.adminId) : undefined;
-    if (!adm || !adm.aktif) return res.status(401).json({ error: "Butuh login admin." });
-    (req as any).sessionAdmin = adm;
-    if (roles && roles.length && !roles.includes(adm.role)) {
-      return res.status(403).json({ error: "Peran tidak diizinkan." });
-    }
-    next();
+    readSessionAsync(req).then((s) => {
+      const adm = s ? adminsDb.find((a) => a.id === s.adminId) : undefined;
+      if (!adm || !adm.aktif) return res.status(401).json({ error: "Butuh login admin." });
+      (req as any).sessionAdmin = adm;
+      if (roles && roles.length && !roles.includes(adm.role)) {
+        return res.status(403).json({ error: "Peran tidak diizinkan." });
+      }
+      next();
+    }).catch(next);
   };
 }
 
@@ -5657,7 +5803,7 @@ export function createServerApp() {
   }
 
   // Auth sesi dashboard: setup password sekali, login/logout, identitas sesi.
-  app.post("/api/auth/setup-password", (req, res) => {
+  app.post("/api/auth/setup-password", async (req, res) => {
     const { noHp, password } = req.body || {};
     if (!noHp || !String(password || "").trim() || String(password).length < 8) {
       return res.status(400).json({ error: "noHp + password ≥8 karakter wajib." });
@@ -5667,7 +5813,7 @@ export function createServerApp() {
     if (!target) return res.status(404).json({ error: "Admin tidak dikenal." });
     if ((target as any).passwordHash) return res.status(400).json({ error: "Password sudah diset." });
     if (anyHash) {
-      const s = readSession(req);
+      const s = await readSessionAsync(req);
       const me = s ? adminsDb.find((a) => a.id === s.adminId) : undefined;
       if (!me || !me.aktif || (me.role !== "ADMIN_UTAMA" && me.role !== "SUPER_ADMIN")) {
         return res.status(403).json({ error: "Hanya Admin Utama bersesi boleh mereset password." });
@@ -5699,14 +5845,17 @@ export function createServerApp() {
   });
   app.post("/api/auth/logout", (req, res) => {
     const m = String(req.headers?.cookie || "").match(/tani_sid=([a-f0-9]{32})\./);
-    if (m) sessions.delete(m[1]);
+    if (m) {
+      sessions.delete(m[1]);
+      try { sessionDelete(m[1]).catch(() => {}); } catch {}
+    }
     const proto2 = String(req.headers?.["x-forwarded-proto"] || "").split(",")[0].trim();
     const lax2 = proto2 === "https" ? "; SameSite=None; Secure" : "; SameSite=Lax";
     res.setHeader("Set-Cookie", `tani_sid=; HttpOnly${lax2}; Path=/; Max-Age=0`);
     return res.json({ success: true });
   });
-  app.get("/api/auth/me", (req, res) => {
-    const s = readSession(req);
+  app.get("/api/auth/me", async (req, res) => {
+    const s = await readSessionAsync(req);
     const adm = s ? adminsDb.find((a) => a.id === s.adminId) : undefined;
     if (!adm || !adm.aktif) return res.status(401).json({ error: "Belum login." });
     return res.json({ id: adm.id, nama: adm.nama, role: adm.role, noHp: adm.noHp });
@@ -6050,9 +6199,9 @@ export function createServerApp() {
   });
 
   // POST Audio Transcribe & Entity Extraction (Multimodal AI)
-  app.post("/api/audio-transcribe", (req: any, res: any, next: any) => {
+  app.post("/api/audio-transcribe", async (req: any, res: any, next: any) => {
     // Gerbang ganda: sesi dashboard ATAU forwarder resmi (voice WA masuk sini).
-    const s = readSession(req);
+    const s = await readSessionAsync(req);
     const adm = s ? adminsDb.find((a) => a.id === s.adminId && a.aktif) : undefined;
     (req as any).sessionAdmin = adm;
     const fs = (process.env.FORWARD_SECRET || "").trim();
@@ -6131,8 +6280,8 @@ export function createServerApp() {
   // POST media WA dari forwarder: voice ditranskrip lalu dijawab via /api/chat
   // internal; image dianalisis langsung. Media SELALU disimpan ke training store
   // dulu (simpan-dulu), recognition best-effort dengan jawaban jujur saat gagal.
-  app.post("/api/wa-media", (req: any, res: any, next: any) => {
-    const s = readSession(req);
+  app.post("/api/wa-media", async (req: any, res: any, next: any) => {
+    const s = await readSessionAsync(req);
     const adm = s ? adminsDb.find((a) => a.id === s.adminId && a.aktif) : undefined;
     (req as any).sessionAdmin = adm;
     const fs = (process.env.FORWARD_SECRET || "").trim();
@@ -6204,6 +6353,31 @@ export function createServerApp() {
           const cj: any = await cr.json().catch(() => null);
           const reply = String(cj?.reply || "").trim();
           if (reply) {
+            // P-vn: VN dibalas VN — TTS + kirim asinkron dari backend (di luar
+            // budget forwarder); forwarder melewati teks bila voiceReply async.
+            // Balasan panjang (>600 char) tetap teks via forwarder seperti dulu.
+            if (process.env.DISABLE_VOICE_REPLY !== "1" && reply.length <= 600 && getGemini()) {
+              const vnTo = String(senderPhone || "");
+              const vnSay = reply;
+              const vnBase = { ...mBase };
+              (async () => {
+                const t0vn = Date.now();
+                try {
+                  const { buf } = await synthesizeSpeech(vnSay);
+                  const s = await sendWaAudio(vnTo, buf, "audio/ogg");
+                  if (!s.ok) throw new Error(s.error || "kirim gagal");
+                  trainingLog({ ...vnBase, transcript: `VN terkirim (${buf.length}B)`, ok: true, ms: Date.now() - t0vn });
+                } catch (err: any) {
+                  console.error("[VN] fallback teks:", err?.message || err);
+                  try { await sendWaText(vnTo, vnSay); } catch {}
+                  trainingLog({ ...vnBase, transcript: "", ok: false, error: clipText("VN gagal: " + (err?.message || "gagal"), 200), ms: Date.now() - t0vn });
+                }
+              })().catch(() => {});
+              return res.json({
+                ok: true, kind, transcription: transcript, savedMedia: mediaPath,
+                reply, voiceReply: "async", aiProvider: String(cj.aiProvider || "rule_based"), ms: Date.now() - t0m,
+              });
+            }
             return res.json({
               ok: true, kind, transcription: transcript, savedMedia: mediaPath,
               reply, aiProvider: String(cj.aiProvider || "rule_based"), ms: Date.now() - t0m,
@@ -6321,8 +6495,8 @@ export function createServerApp() {
 
   // POST lokasi WA dari forwarder: ShareLoc (msg.location Meta) -> koordinat
   // petani. Auth sama seperti /api/wa-media (sesi admin atau forwarder resmi).
-  app.post("/api/wa-location", (req: any, res: any, next: any) => {
-    const s = readSession(req);
+  app.post("/api/wa-location", async (req: any, res: any, next: any) => {
+    const s = await readSessionAsync(req);
     const adm = s ? adminsDb.find((a) => a.id === s.adminId && a.aktif) : undefined;
     (req as any).sessionAdmin = adm;
     const fs = (process.env.FORWARD_SECRET || "").trim();
@@ -7625,6 +7799,7 @@ ATURAN HEMAT BIAYA: Berikan respon HANYA dalam JSON valid, padat, dan tanpa urai
     usersDb.push(u);
     if (usersDb.length > 5000) usersDb.splice(0, usersDb.length - 5000);
     saveUsersToDisk();
+    try { mirrorUser(u).catch(() => {}); } catch {}
     return u;
   }
   // Memori konsultan agronomi: profil dibaca tiap chat, ditulis otomatis.
@@ -7649,6 +7824,7 @@ ATURAN HEMAT BIAYA: Berikan respon HANYA dalam JSON valid, padat, dan tanpa urai
     } catch {}
     u.updatedAt = now;
     saveUsersToDisk();
+    try { mirrorUser(u).catch(() => {}); } catch {}
     return f;
   }
   function logActivity(u: UserRecord, kind: string, ringkas: string): void {
@@ -7681,6 +7857,8 @@ ATURAN HEMAT BIAYA: Berikan respon HANYA dalam JSON valid, padat, dan tanpa urai
   function touchUser(u: UserRecord): void {
     u.updatedAt = new Date().toISOString();
     saveUsersToDisk();
+    // F2: dual-write users -> Firestore (best-effort, JSON tetap otoritatif).
+    try { mirrorUser(u).catch(() => {}); } catch {}
   }
   // F6: sodoran proaktif 1x/24 jam pada balasan santai (WA petani).
   // Dipanggil dari wrapper res.json dengan konteks request eksplisit.
@@ -7726,6 +7904,7 @@ ATURAN HEMAT BIAYA: Berikan respon HANYA dalam JSON valid, padat, dan tanpa urai
     u.lastInboundAt = new Date().toISOString(); // jendela 24 jam Meta utk notifikasi order
     u.updatedAt = new Date().toISOString();
     saveUsersToDisk();
+    try { mirrorUser(u).catch(() => {}); } catch {}
   }
   function isSuperAdminPhone(phone?: string): boolean {
     const hit = findAdmin(phone);
@@ -8008,8 +8187,8 @@ ATURAN HEMAT BIAYA: Berikan respon HANYA dalam JSON valid, padat, dan tanpa urai
     // Gerbang ganda: sesi dashboard ATAU forwarder resmi. Self-assert mentah ditolak.
     const fwdSecret = (process.env.FORWARD_SECRET || "").trim();
     const fwdOk = !!fwdSecret && String(req.headers["x-tani-forward-secret"] || "") === fwdSecret;
-    const sessAdm = (() => {
-      const s = readSession(req);
+    const sessAdm = await (async () => {
+      const s = await readSessionAsync(req);
       return s ? adminsDb.find((a) => a.id === s.adminId && a.aktif) : undefined;
     })();
     if (!sessAdm && !fwdOk) {
@@ -11315,6 +11494,7 @@ BATASAN & ATURAN PANJANG JAWABAN (HEMAT TOKEN):
 
 async function startServer() {
   loadEventsDb();
+  await sessionsHydrate();
   const app = createServerApp();
   // Cloud Run menyuntik PORT (default 8080); SMOKE_PORT tetap prioritas (CI/smoke lokal).
   const PORT = Number(process.env.SMOKE_PORT || process.env.PORT || 3000);
