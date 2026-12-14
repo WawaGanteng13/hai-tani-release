@@ -314,8 +314,10 @@ async function sendWaReply(to: string, body: string): Promise<boolean> {
       ]);
       if (!ansJson) console.error("[wa-reply] chat/media/location kosong/timeout, balasan tidak dikirim");
       const reply = String((ansJson && ansJson.reply) || "").trim();
+      // P-vn: balasan suara dikirim asinkron oleh backend — jangan gandakan teks.
+      const vnAsync = ansJson && (ansJson as any).voiceReply === "async";
       // Jangan teruskan pesan error gerbang sebagai balasan WA.
-      if (reply && !/sesi dashboard berakhir/i.test(reply) && remaining() > 1500) {
+      if (reply && !vnAsync && !/sesi dashboard berakhir/i.test(reply) && remaining() > 1500) {
         await Promise.race([
           sendWaReply(respondent.to, reply),
           new Promise((res) => setTimeout(() => res(false), Math.max(0, remaining() - 500))),
