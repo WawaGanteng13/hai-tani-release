@@ -84,6 +84,8 @@ import { registerOffersRoutes } from "./lib/routes/offers";
 import { registerNotificationsRoutes } from "./lib/routes/notifications";
 import { registerChatOpsRoutes } from "./lib/routes/chat-ops";
 import { registerPricesRoutes } from "./lib/routes/prices";
+import { createAuthz } from "./lib/authz";
+import { registerAdminsRoutes } from "./lib/routes/admins";
 import multer from "multer";
 
 dotenv.config();
@@ -5053,70 +5055,19 @@ export function createServerApp() {
     res.json({ ...probe, alertSent });
   });
 
-  // GET all recognized admin numbers
-  app.get("/api/admins", requireSession(), (_req, res) => {
-    res.json(adminsDb.map((a) => ({ id: a.id, nama: a.nama, noHp: a.noHp, instansi: a.instansi, role: a.role, izinAkses: a.izinAkses, aktif: a.aktif, waktuTerdaftar: a.waktuTerdaftar, didaftarkanOleh: a.didaftarkanOleh, appointedBy: a.appointedBy })));
+  // F3: gerbang otorisasi pindah ke lib/authz.ts; CRUD admin ke lib/routes/admins.ts
+  const { requireRequesterAdmin, requireSuperAdmin, requesterIdentity, requireAdminOrSelf } = createAuthz({
+    getAdmins: () => adminsDb,
+    findAdmin,
   });
-
-  // Syarat pendaftar/pencabut admin: harus admin aktif yang sudah terdaftar.
-  // Menutup eskalasi hak akses (pendaftaran admin oleh sembarang pengirim).
-  // Pengecualian bootstrap: bila belum ada admin aktif sama sekali.
-  function requireRequesterAdmin(body: any, sessionAdmin?: AdminUser): { ok: boolean; error?: string } {
-    const activeAdmins = adminsDb.filter((a) => a.aktif);
-    if (activeAdmins.length === 0) return { ok: true };
-    // Sesi login otoritatif: requesterNoHp tak boleh meminjam identitas admin lain.
-    if (sessionAdmin) {
-      const claimed = normalizePhone(body?.requesterNoHp);
-      if (claimed && claimed !== normalizePhone(sessionAdmin.noHp)) {
-        return { ok: false, error: "requesterNoHp tidak cocok dengan sesi login." };
-      }
-      if (!sessionAdmin.aktif || !findAdmin(sessionAdmin.noHp)) {
-        return { ok: false, error: "Sesi login bukan admin aktif." };
-      }
-      return { ok: true };
-    }
-    const req = findAdmin(body?.requesterNoHp);
-    if (!req) {
-      return { ok: false, error: "Hanya admin aktif terdaftar yang boleh menambah/mencabut admin. Sertakan requesterNoHp admin pengesah." };
-    }
-    return { ok: true };
-  }
-
-  // F1: tambah/cabut ADMIN hanya oleh SUPER_ADMIN (nomor Setiawan kanonis).
-  function requireSuperAdmin(body: any, sessionAdmin?: AdminUser): { ok: boolean; error?: string } {
-    // Sesi login otoritatif: peran dibaca dari sesi, bukan body.
-    if (sessionAdmin) {
-      const claimed = normalizePhone(body?.requesterNoHp);
-      if (claimed && claimed !== normalizePhone(sessionAdmin.noHp)) {
-        return { ok: false, error: "requesterNoHp tidak cocok dengan sesi login." };
-      }
-      if (!sessionAdmin.aktif || sessionAdmin.role !== "SUPER_ADMIN") {
-        return { ok: false, error: "Hanya SUPER_ADMIN yang boleh menambah/mencabut admin." };
-      }
-      return { ok: true };
-    }
-    const req = findAdmin(body?.requesterNoHp);
-    if (!req || !req.aktif || req.role !== "SUPER_ADMIN") {
-      return { ok: false, error: "Hanya SUPER_ADMIN yang boleh menambah/mencabut admin." };
-    }
-    return { ok: true };
-  }
-
-  // Identitas pengirim tulis: requesterNoHp (operator dashboard) atau senderPhone (chat/WA).
-  function requesterIdentity(body: any): string {
-    return String(body?.requesterNoHp || body?.senderPhone || "");
-  }
-
-  // Tulis petani/supplier: admin boleh semua; non-admin hanya data miliknya sendiri
-  // (noHp/kontak = nomor pengirim) agar swadaftar via chat tetap jalan.
-  function requireAdminOrSelf(body: any, selfPhone?: unknown): { ok: boolean; error?: string } {
-    const ident = requesterIdentity(body);
-    if (findAdmin(ident)) return { ok: true };
-    const a = normalizePhone(ident);
-    const b = normalizePhone(String(selfPhone ?? ""));
-    if (a && b && a === b) return { ok: true };
-    return { ok: false, error: "Aksi ini butuh admin aktif (requesterNoHp) atau nomor pemilik data (senderPhone = noHp/kontak)." };
-  }
+  registerAdminsRoutes(app, {
+    getAdmins: () => adminsDb,
+    setAdmins: (rows) => { adminsDb = rows; },
+    findAdmin,
+    saveAdmins: saveAdminsToDisk,
+    bumpDataVersion,
+    requireSuperAdmin,
+  });
 
   // Auth sesi dashboard: setup password sekali, login/logout, identitas sesi.
   registerAuthRoutes(app, {
@@ -5126,70 +5077,7 @@ export function createServerApp() {
     requireRequesterAdmin,
   });
 
-  // POST add new admin phone number
-  app.post("/api/admins", requireSession(), (req, res) => {
-    const { nama, noHp, instansi, role, izinAkses } = req.body;
-    if (!nama || !noHp) {
-      return res.status(400).json({ error: "Nama dan nomor WhatsApp wajib diisi." });
-    }
-    const gate = requireSuperAdmin(req.body, (req as any).sessionAdmin);
-    if (!gate.ok) {
-      return res.status(403).json({ error: gate.error });
-    }
-    if (String(role || "").toUpperCase() === "SUPER_ADMIN") {
-      return res.status(403).json({ error: "SUPER_ADMIN hanya via migrasi server (env SUPER_ADMIN_PHONE)." });
-    }
-
-    const existing = findAdmin(noHp);
-    if (existing) {
-      return res.status(400).json({ error: `Nomor ini sudah terdaftar sebagai admin (${existing.nama})` });
-    }
-
-    const newAdmin: AdminUser = {
-      id: nextId("ADM", adminsDb.map((a) => a.id)),
-      nama: nama.trim(),
-      noHp: noHp.trim(),
-      instansi: instansi || "Dinas Pertanian / PPL Lapangan",
-      role: role || "PETUGAS_PPL",
-      izinAkses: izinAkses || ["rekap_data", "ekspor_sheets", "verifikasi_petani"],
-      aktif: true,
-      waktuTerdaftar: new Date().toLocaleDateString("id-ID", { day: "2-digit", month: "short", year: "numeric" }),
-      didaftarkanOleh: req.body?.requesterNoHp ? String(req.body.requesterNoHp).trim() : undefined,
-      appointedBy: req.body?.requesterNoHp ? String(req.body.requesterNoHp).trim() : undefined,
-    };
-
-    adminsDb.push(newAdmin);
-    saveAdminsToDisk();
-    bumpDataVersion();
-    res.status(201).json(newAdmin);
-  });
-
-  // DELETE or deactivate admin phone number
-  app.delete("/api/admins/:id", requireSession(), (req, res) => {
-    const { id } = req.params;
-    if (id === "ADM-001") {
-      return res.status(403).json({ error: "Super Admin utama tidak dapat dihapus." });
-    }
-    const target = adminsDb.find((a) => a.id === id);
-    if (target && target.role === "SUPER_ADMIN") {
-      return res.status(403).json({ error: "Akun SUPER_ADMIN tidak dapat dihapus via API." });
-    }
-    const gate = requireSuperAdmin(req.body, (req as any).sessionAdmin);
-    if (!gate.ok) {
-      return res.status(403).json({ error: gate.error });
-    }
-    if (adminsDb.filter((a) => a.aktif).length <= 1 && adminsDb.some((a) => a.id === id && a.aktif)) {
-      return res.status(400).json({ error: "Admin aktif terakhir tidak dapat dihapus." });
-    }
-    const before = adminsDb.length;
-    adminsDb = adminsDb.filter((a) => a.id !== id);
-    if (adminsDb.length === before) {
-      return res.status(404).json({ error: "Admin tidak ditemukan." });
-    }
-    saveAdminsToDisk();
-    bumpDataVersion();
-    res.json({ success: true, message: "Nomor admin berhasil dihapus." });
-  });
+  // F3: admins POST/DELETE pindah ke lib/routes/admins.ts
 
   // GET all registered farmers
   registerFarmersRoutes(app, {
