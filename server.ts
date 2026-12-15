@@ -87,6 +87,7 @@ import { registerPricesRoutes } from "./lib/routes/prices";
 import { createAuthz } from "./lib/authz";
 import { registerAdminsRoutes } from "./lib/routes/admins";
 import { registerSheetsRoutes } from "./lib/routes/sheets";
+import { registerMiscRoutes } from "./lib/routes/misc";
 import multer from "multer";
 
 dotenv.config();
@@ -4806,36 +4807,25 @@ export function createServerApp() {
   app.use((req, _res, next) => (req.method === "POST" ? writeLimit(req as any, _res as any, next) : next()));
 
   // Health check endpoint
-  app.get("/api/health", (_req, res) => {
-    const nineCfg = getNineRouterConfig();
-    res.json({
-      status: "ok",
-      app: "TaniAI - WhatsApp & Google Sheets Agri-Agent",
-      version: "1.0.0",
-      time: new Date().toISOString(),
-      farmersCount: farmersDb.length,
-      commoditiesCount: commoditiesDb.length,
-      adminsCount: adminsDb.length,
-      hasGeminiKey: !!(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== "MY_GEMINI_API_KEY"),
-      hasMetaKey: getMetaModelConfig().isConfigured,
-      nineRouter: {
-        configured: nineCfg.isConfigured,
-        model: nineCfg.model,
-      },
-      meta: {
-        configured: getMetaModelConfig().isConfigured,
-        model: getMetaModelConfig().model,
-      },
-      nim: {
-        configured: getNimConfig().isConfigured,
-        model: getNimConfig().model,
-      },
-      laya: { url: LAYA_URL, down: Date.now() < layaUnavailableUntil },
-      decision: {
-        engine: INTENT_ENGINE,
-        geminiAvailable: !!getGemini() && Date.now() >= geminiDecisionUnavailableUntil,
-      },
-    });
+  // F3: health + misc publik/util pindah ke lib/routes/misc.ts
+  registerMiscRoutes(app, {
+    getFarmers: () => farmersDb,
+    getSuppliers: () => suppliersDb,
+    getCommodities: () => commoditiesDb,
+    getAdmins: () => adminsDb,
+    getCash: () => cashDb,
+    getHpp: () => hppDb,
+    getOffers: () => offersDb,
+    getEvents: () => eventsDb,
+    getNineRouterConfig,
+    getMetaModelConfig,
+    getNimConfig,
+    getGemini,
+    layaUrl: LAYA_URL,
+    isLayaDown: () => Date.now() < layaUnavailableUntil,
+    intentEngine: INTENT_ENGINE,
+    isGeminiDecisionUp: () => Date.now() >= geminiDecisionUnavailableUntil,
+    buildKartuPdf,
   });
 
   // GET pemakaian jatah gratis WA per nomor (router multi-nomor, admin saja)
@@ -5107,22 +5097,7 @@ export function createServerApp() {
   });
   // F3: suppliers/export.csv lama terhapus (pindah ke lib/routes/sheets.ts)
 
-  // GET Google Maps Platform API key config
-  app.get("/api/config/maps-key", requireSession(), (_req, res) => {
-    const apiKey =
-      process.env.VITE_GOOGLE_MAPS_API_KEY ||
-      process.env.GOOGLE_MAPS_API_KEY ||
-      "";
-    res.json({ apiKey });
-  });
-
-  // GET Agronomy Fertilizer Recommendation
-  app.get("/api/agronomy/fertilizer", requireSession(), (req, res) => {
-    const crop = (req.query.crop as string) || "Padi";
-    const ha = parseFloat(req.query.ha as string) || 1.0;
-    const result = calculateFertilizerRecommendation(crop, ha);
-    res.json(result);
-  });
+  // F3: maps-key + agronomy/fertilizer pindah ke lib/routes/misc.ts
 
   // POST Audio Transcribe & Entity Extraction (Multimodal AI)
   app.post("/api/audio-transcribe", async (req: any, res: any, next: any) => {
@@ -5928,44 +5903,7 @@ export function createServerApp() {
     requireRequesterAdmin,
   });
 
-  // GET ringkasan aktivitas terakhir (umpan dasbor admin)
-  app.get("/api/aktivitas", requireSession(), (_req, res) => {
-    const teks = (e: any): string => {
-      const p = e?.payload || {};
-      const nama = p.nama || p.noHp || p.komoditas || e?.entityId || "";
-      const id = nama ? ` ${nama}` : "";
-      switch (`${e?.entity}:${e?.action}`) {
-        case "offer:deal": return `Kesepakatan${id}`;
-        case "offer:create": return `Penawaran baru${id}`;
-        case "commodity:price": return `Update harga${id}`;
-        case "farmer:create": return `Petani terdaftar${id}`;
-        case "farmer:update": return `Data petani diubah${id}`;
-        case "user:create": return `Pendaftaran${id}`;
-        case "cash:create": return `Kas tercatat${id}`;
-        default:
-          break;
-      }
-      switch (e?.action) {
-        case "deal": return `Kesepakatan${id}`;
-        case "flagged": return `Perlu perhatian${id}`;
-        case "followup": return `Tindak lanjut${id}`;
-        case "followup_fail": return `Tindak lanjut gagal${id}`;
-        case "ack": return `Konfirmasi${id}`;
-        case "budget": return `Anggaran${id}`;
-        case "close": return `Penutupan${id}`;
-        case "onboarded_weak": return `Pendaftaran parsial${id}`;
-        case "loc_draft": return `Draf lokasi${id}`;
-        case "create": return `${e?.entity || "Data"} baru${id}`;
-        case "update": return `${e?.entity || "Data"} diubah${id}`;
-        default: return `${e?.action || "?"}${id}`;
-      }
-    };
-    res.json(
-      (Array.isArray(eventsDb) ? eventsDb : [])
-        .slice(0, 25)
-        .map((e: any) => ({ ts: e?.ts || "", aksi: String(e?.action || ""), teks: teks(e) })),
-    );
-  });
+  // F3: aktivitas pindah ke lib/routes/misc.ts
 
   // GET strategic recommendations
   app.get("/api/strategic-recommendation", (_req, res) => {
@@ -9361,24 +9299,7 @@ BATASAN & ATURAN PANJANG JAWABAN (HEMAT TOKEN):
 
   // Halaman ketertelusuran publik per petani (seed-to-table ringkas).
   // Tanpa auth (untuk QR/pembeli): no WA disamarkan, tanpa rincian kas per baris.
-  app.get("/api/trace/:id", (req, res) => {
-    const f = farmersDb.find((x) => x.id === String(req.params.id || "").toUpperCase());
-    if (!f) return res.status(404).send("ID tidak ditemukan di database TaniAI.");
-    const cashRows = cashDb.filter((c) => c.farmerId === f.id);
-    const biaya = cashRows.filter((c) => c.jenis === "KELUAR").reduce((s, c) => s + c.jumlahRp, 0);
-    const hppn = hppDb.filter((h) => h.farmerId === f.id);
-    const masked = maskPhone(f.noHp);
-    const fmtRp = (n: number) => "Rp" + Number(n || 0).toLocaleString("id-ID");
-    const steps = [
-      { t: "Didata", d: `${f.timestamp} — via ${f.googleSheetRow ? "Sheets baris #" + f.googleSheetRow : "aplikasi"}` },
-      { t: "Verifikasi", d: f.statusVerifikasi },
-      ...(hppn.length
-        ? [{ t: "HPP", d: `${fmtRp(hppn[0].hppPerKg)}/kg dari ${fmtRp(hppn[0].totalBiayaRp)} (${hppn[0].musimTanam || "tanpa musim"})` }]
-        : []),
-      { t: "Transaksi kas", d: `${cashRows.length} tercatat, total biaya ${fmtRp(biaya)}` },
-    ];
-    res.send(`<!DOCTYPE html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Jejak ${escHtml(f.id)} — TaniAI</title></head><body style="font-family:system-ui;max-width:640px;margin:24px auto;padding:0 16px;color:#1e293b"><h2>🌾 Jejak Panen ${escHtml(f.id)}</h2><p><b>${escHtml(f.nama)}</b> — ${escHtml(f.komoditas)}${f.varietas ? " (" + escHtml(f.varietas) + ")" : ""}<br>${escHtml(f.alamat)}${f.kabupaten ? ", " + escHtml(f.kabupaten) : ""}<br>Lahan ${escHtml(f.luasLahan)} Ha • Estimasi ${escHtml(f.estimasiHasilTon)} ton • WA ${escHtml(masked)}</p><ol>${steps.map((s) => `<li><b>${escHtml(s.t)}</b>: ${escHtml(s.d)}</li>`).join("")}</ol><p style="color:#64748b;font-size:12px">Terverifikasi oleh TaniAI — pindai QR pada kemasan untuk membuka halaman ini.</p></body></html>`);
-  });
+  // F3: trace/:id pindah ke lib/routes/misc.ts
 
   // Webhook WhatsApp Verification (Meta Cloud API Standard)
   app.get("/api/webhook/whatsapp", (req, res) => {
@@ -9513,34 +9434,7 @@ BATASAN & ATURAN PANJANG JAWABAN (HEMAT TOKEN):
   });
 
   // Korelasi Pearson luas vs ton (stdlib, tanpa dep).
-  app.get("/api/analytics/correlation", requireSession(), (_req, res) => {
-    const xs = farmersDb.map((f) => Number(f.luasLahan) || 0);
-    const ys = farmersDb.map((f) => Number(f.estimasiHasilTon) || 0);
-    const n = xs.length;
-    if (n < 2) return res.json({ n, r: 0 });
-    const mx = xs.reduce((a, b) => a + b, 0) / n;
-    const my = ys.reduce((a, b) => a + b, 0) / n;
-    let num = 0, dx = 0, dy = 0;
-    for (let i = 0; i < n; i++) { num += (xs[i] - mx) * (ys[i] - my); dx += (xs[i] - mx) ** 2; dy += (ys[i] - my) ** 2; }
-    const r = dx && dy ? Number((num / Math.sqrt(dx * dy)).toFixed(3)) : 0;
-    res.json({ n, r });
-  });
-
-  // Simulasi intervensi Dinas (resapan gudang, CAS 30-45 hari, subsidi ongkir, OP murah).
-  app.post("/api/interventions/simulate", requireSession(), (req, res) => {
-    const b = req.body || {};
-    const ton = Number(b.estimasiTon || farmersDb.reduce((a, f) => a + (f.estimasiHasilTon || 0), 0));
-    const harga = Number(b.hargaKg || 12000);
-    const resapan = Math.min(1, Math.max(0, Number(b.resapanPersen ?? 20) / 100));
-    const casHari = Math.min(45, Math.max(0, Number(b.casHari ?? 30)));
-    const subsidiKg = Math.max(0, Number(b.subsidiOngkirKg ?? 0));
-    const opKg = Math.max(0, Number(b.operasiPasarKg ?? 0));
-    const nilaiTerserap = Math.round(ton * 1000 * resapan * harga);
-    const nilaiCas = Math.round(ton * 1000 * (1 - resapan) * harga * (casHari / 45) * 0.05);
-    const biayaSubsidi = Math.round(ton * 1000 * subsidiKg);
-    const nilaiOp = Math.round(opKg * harga);
-    res.json({ ton, harga, resapan: resapan * 100, casHari, nilaiTerserap, nilaiCas, biayaSubsidi, nilaiOp });
-  });
+  // F3: analytics/correlation + interventions/simulate pindah ke lib/routes/misc.ts
 
   // Broadcast hama khusus (template + endpoint sendiri).
   // F3: pest-broadcast pindah ke lib/routes/notifications.ts (registerNotificationsRoutes).
@@ -9548,56 +9442,7 @@ BATASAN & ATURAN PANJANG JAWABAN (HEMAT TOKEN):
   // HALAMAN PUBLIK (tanpa sesi): ringkasan statistik + titik peta teranonimasi.
   // Tanpa noHp/kontak/alamat detail. Nama + komoditas + kabupaten tampil sesuai
   // prinsip Sheets transparan (petani mendaftar untuk terdata di peta).
-  app.get("/api/publik/ringkas", (_req, res) => {
-    try {
-      const farmers = farmersDb
-        .filter((f) => typeof f.latitude === "number" && typeof f.longitude === "number")
-        .map((f) => ({
-          id: f.id, nama: f.nama, komoditas: f.komoditas, kabupaten: f.kabupaten || "",
-          latitude: f.latitude, longitude: f.longitude, statusVerifikasi: f.statusVerifikasi,
-        }));
-      const suppliers = suppliersDb
-        .filter((s) => typeof s.latitude === "number" && typeof s.longitude === "number")
-        .map((s) => ({
-          id: s.id, nama: s.nama, kategori: s.kategori, kabupaten: s.kabupaten || "",
-          latitude: s.latitude, longitude: s.longitude, statusKemitraan: s.statusKemitraan,
-          produkUnggulan: s.produkUnggulan || [], stokTersedia: s.stokTersedia || "",
-          jamBuka: s.jamBuka || "",
-        }));
-      const anomaliAktif = commoditiesDb.filter(
-        (c) => c.statusAnomali === "LONJAKAN_EKSTREM" || c.statusAnomali === "PENURUNAN_DRASTIS"
-      ).length;
-      const dealTercatat = offersDb.filter((o) => o.status === "DEAL").length;
-      const totalLuasHa = Math.round(farmersDb.reduce((n, f) => n + (Number(f.luasLahan) || 0), 0) * 10) / 10;
-      res.json({
-        stats: {
-          petani: farmersDb.length, pemasok: suppliersDb.length, totalLuasHa,
-          komoditas: commoditiesDb.length, anomaliAktif, deal: dealTercatat,
-        },
-        peta: { farmers, suppliers },
-        updatedAt: new Date().toISOString(),
-      });
-    } catch (e: any) {
-      res.status(500).json({ error: "Gagal memuat ringkasan publik" });
-    }
-  });
-
-  // FR-04: Kartu Tanda Registrasi PDF + QR. PUBLIK (tanpa sesi) agar bisa dibuka
-  // petani dari tautan WA; no HP tampil termasking. Field kartu non-rahasia
-  // (sejalan prinsip Sheets transparan).
-  app.get("/api/kartu/:id", async (req, res) => {
-    try {
-      const id = String(req.params.id || "").toUpperCase();
-      const f = farmersDb.find((x) => x.id.toUpperCase() === id);
-      if (!f) { res.status(404).json({ error: "Petani tidak ditemukan" }); return; }
-      const pdf = await buildKartuPdf(f);
-      res.setHeader("Content-Type", "application/pdf");
-      res.setHeader("Content-Disposition", `inline; filename="kartu-${f.id}.pdf"`);
-      res.send(Buffer.from(pdf));
-    } catch (e: any) {
-      res.status(500).json({ error: "Gagal membuat kartu", detail: String(e?.message || e) });
-    }
-  });
+  // F3: publik/ringkas + kartu/:id pindah ke lib/routes/misc.ts
 
   // CSV Export for Google Sheets
   // F3: farmers export.csv + status + sync-now pindah ke lib/routes/sheets.ts
