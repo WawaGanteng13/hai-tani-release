@@ -92,6 +92,9 @@ import { registerAiRoutes } from "./lib/routes/ai";
 import { registerProvidersRoutes } from "./lib/routes/providers";
 import { registerWaRoutes } from "./lib/routes/wa";
 import { registerChatRoutes } from "./lib/routes/chat";
+import { BUAH_LIVE_IDS, EN_MONTH, HARGA_ALIAS, KOMODITAS_ID, MANTUNG_ALIAS, PASAR_TTL_MS } from "./lib/data/market";
+import { CASH_KAT_MAP, DOC_SAPRODI, JADWAL_HINT_RE, NUDGE_SKIPMSG_RE, REF_GATE_RE } from "./lib/data/patterns";
+import { ACK_TEXT, AFFILIATE_PCT, MEDIA_VISION_MODEL, NUDGE_EVERY_MS, PPL_LINE, TIER_COMMISSION_PCT, TTS_MODEL, TTS_VOICE, WA_DEFAULT_PHONE_ID, WA_DRAFT_TTL_MS, WA_FREE_QUOTA, WA_GRAPH_VERSION, WA_OPENER_TEMPLATE } from "./lib/data/config";
 import multer from "multer";
 
 dotenv.config();
@@ -131,7 +134,7 @@ let documentsDb: DocumentRecord[] = [];
 let productsDb: ProductRecord[] = [];
 let affiliateDb: AffiliateSale[] = [];
 // Keputusan Wawa: usahakan komisi afiliasi 3% dari harga jual normal.
-const AFFILIATE_PCT = 3;
+// F3: AFFILIATE_PCT pindah ke lib/data/
 
 // Harga pasar live SISKAPERBAPO Disperindag Jatim (cache 30 menit)
 interface PasarPrice {
@@ -140,7 +143,7 @@ interface PasarPrice {
   harga: number;
 }
 let pasarCache: { at: number; tanggal: string; daftar: PasarPrice[] } | null = null;
-const PASAR_TTL_MS = 30 * 60 * 1000;
+// F3: PASAR_TTL_MS pindah ke lib/data/
 
 function stripHtmlTags(s: string): string {
   return (s || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
@@ -251,46 +254,9 @@ function detectPriceAnomalies(daftar: PasarPrice[]): void {
     console.error("[EWS] deteksi gagal:", (err as Error)?.message || err);
   }
 }
-const HARGA_ALIAS: Array<{ keys: string[]; match: string[] }> = [
-  { keys: ["rawit"], match: ["cabe rawit merah"] },
-  { keys: ["keriting"], match: ["cabe merah keriting"] },
-  { keys: ["cabai", "cabe", "lombok"], match: ["cabe rawit merah", "cabe merah keriting", "cabe merah besar"] },
-  { keys: ["bawang merah"], match: ["bawang merah"] },
-  { keys: ["bawang putih"], match: ["bawang putih"] },
-  { keys: ["bawang"], match: ["bawang merah", "bawang putih"] },
-  { keys: ["jagung"], match: ["jagung pipilan kering"] },
-  { keys: ["beras", "padi", "gabah"], match: ["beras premium", "beras medium"] },
-  { keys: ["kedelai", "kedele"], match: ["kacang kedelai lokal", "kacang kedelai impor"] },
-  { keys: ["tomat"], match: ["tomat"] },
-  { keys: ["kentang"], match: ["kentang"] },
-  { keys: ["kubis"], match: ["kol/kubis"] },
-  { keys: ["kol"], match: ["kol/kubis"] },
-  { keys: ["wortel", "wortal"], match: ["wortel"] },
-  { keys: ["buncis"], match: ["buncis"] },
-  { keys: ["ketela", "singkong"], match: ["ketela pohon"] },
-  { keys: ["ubi"], match: ["ketela pohon"] },
-  { keys: ["kacang hijau"], match: ["kacang hijau"] },
-  { keys: ["kacang tanah"], match: ["kacang tanah"] },
-  { keys: ["telur"], match: ["telur ayam ras"] },
-  { keys: ["ayam"], match: ["daging ayam ras", "telur ayam ras"] },
-  { keys: ["urea"], match: ["pupuk urea"] },
-  { keys: ["npk", "phonska"], match: ["pupuk npk"] },
-  { keys: ["za"], match: ["pupuk za"] },
-  { keys: ["kcl"], match: ["pupuk kcl"] },
-  { keys: ["sp36", "sp-36", "sp 36"], match: ["pupuk sp"] },
-  { keys: ["pupuk"], match: ["pupuk urea", "pupuk npk", "pupuk sp", "pupuk za", "pupuk kcl"] },
-];
+// F3: HARGA_ALIAS pindah ke lib/data/
 
-const KOMODITAS_ID: Record<string, number> = {
-  "cabe rawit merah": 50, "cabe merah keriting": 37, "cabe merah besar": 38,
-  "bawang merah": 39, "bawang putih": 49, "jagung pipilan kering": 25,
-  "beras premium": 2, "beras medium": 4,
-  "kacang kedelai lokal": 33, "kacang kedelai impor": 32,
-  "tomat": 46, "kentang": 45, "kol/kubis": 44, "wortel": 47, "buncis": 48,
-  "ketela pohon": 43, "kacang hijau": 41, "kacang tanah": 42,
-  "telur ayam ras": 16, "daging ayam ras": 13,
-  "pupuk urea": 87, "pupuk npk": 85, "pupuk sp": 86, "pupuk za": 88, "pupuk kcl": 84,
-};
+// F3: KOMODITAS_ID pindah ke lib/data/
 
 interface PasarRow {
   lokasi: string;
@@ -400,10 +366,7 @@ function fetchHttpsTextInsecure(url: string, redirects = 2): Promise<string> {
   });
 }
 
-const EN_MONTH: Record<string, string> = {
-  jan: "01", feb: "02", mar: "03", apr: "04", may: "05", mei: "05", jun: "06",
-  jul: "07", aug: "08", agu: "08", sep: "09", oct: "10", okt: "10", nov: "11", dec: "12", des: "12",
-};
+// F3: EN_MONTH pindah ke lib/data/
 
 function mantungDateId(raw: string): string {
   const m = (raw || "").match(/(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})/);
@@ -456,34 +419,7 @@ async function fetchHargaMantung(): Promise<{ tanggal: string; daftar: MantungPr
 
 // Alias query user -> nama komoditas di Pasar Mantung (komoditas yg tumpang tindih
 // dengan SISKAPERBAPO dijawab dari KEDUA sumber agar petani bisa membandingkan).
-const MANTUNG_ALIAS: Array<{ keys: string[]; match: string[] }> = [
-  { keys: ["rawit"], match: ["cabe rawit"] },
-  { keys: ["keriting"], match: ["cabe keriting"] },
-  { keys: ["cabe besar"], match: ["cabe besar"] },
-  { keys: ["cabai", "cabe", "lombok"], match: ["cabe rawit", "cabe keriting", "cabe besar"] },
-  { keys: ["bawang merah"], match: ["bawang merah"] },
-  { keys: ["bawang putih"], match: ["bawang putih"] },
-  { keys: ["daun bawang", "bawang prei", "prei", "layur", "segon"], match: ["prei", "layur", "segon"] },
-  { keys: ["bombay", "bombai"], match: ["bombay"] },
-  { keys: ["tomat"], match: ["tomat buah", "tomat sayur"] },
-  { keys: ["kentang"], match: ["kentang"] },
-  { keys: ["kubis", "kol"], match: ["kubis"] },
-  { keys: ["wortel", "wortal"], match: ["wortel"] },
-  { keys: ["buncis"], match: ["buncis"] },
-  { keys: ["brokoli", "brocoli"], match: ["brokoli"] },
-  { keys: ["bunga kol", "kembang kol"], match: ["bunga kol"] },
-  { keys: ["sawi"], match: ["sawi daging", "sawi putih"] },
-  { keys: ["seledri", "sledri"], match: ["seledri"] },
-  { keys: ["terong", "terung"], match: ["terong"] },
-  { keys: ["timun", "ketimun"], match: ["timun", "ketimun"] },
-  { keys: ["selada"], match: ["selada"] },
-  { keys: ["andewi", "endive"], match: ["andewi"] },
-  { keys: ["jamur"], match: ["jamur kuping", "jamur tiram"] },
-  { keys: ["kapri"], match: ["kapri"] },
-  { keys: ["lobak"], match: ["lobak"] },
-  { keys: ["manisa", "labusiem", "labu siem", "siem"], match: ["manisa", "labusiem"] },
-  { keys: ["kacang merah"], match: ["kacang merah"] },
-];
+// F3: MANTUNG_ALIAS pindah ke lib/data/
 
 function mantungTrendEmoji(t: string): string {
   if (/naik/i.test(t || "")) return "📈";
@@ -1028,9 +964,7 @@ async function parseDocumentBuffer(buf: Buffer, mime: string, filename: string):
   throw new Error("format belum didukung");
 }
 
-const DOC_SAPRODI = ["pupuk", "urea", "npk", "phonska", "kcl", "tsp", "sp36", "za", "kompos",
-  "pestisida", "insektisida", "fungisida", "herbisida", "bibit", "benih",
-  "traktor", "sprayer", "pompa", "cangkul"];
+// F3: DOC_SAPRODI pindah ke lib/data/
 
 // F8: ekstraksi entitas deterministik (tanpa LLM): kosakata komoditas reuse
 // HARGA_ALIAS, harga via pola Rp, saprodi/alat via daftar kunci.
@@ -1133,7 +1067,7 @@ function nextNeedId(): string {
 
 // Harga buah: live InfoPangan DKI Jakarta (API publik, cache 30 mnt) digabung
 // baris input admin. Buah live = Semangka + Jeruk Medan (commodity 24/25).
-const BUAH_LIVE_IDS = new Set([24, 25]);
+// F3: BUAH_LIVE_IDS pindah ke lib/data/
 let buahCache: { at: number; tanggal: string; daftar: Array<{ nama: string; satuan: string; harga: number; asal: string }> } | null = null;
 async function fetchHargaBuah(): Promise<{ tanggal: string; live: boolean; daftar: Array<{ nama: string; satuan: string; harga: number; asal: string }> }> {
   const admin = fruitPricesDb.map((r) => ({ nama: r.nama, satuan: r.satuan, harga: r.harga, asal: "admin" }));
@@ -1315,8 +1249,8 @@ function findAdmin(phone?: string): AdminUser | undefined {
 // ---- WhatsApp Cloud API outbound (produksi; EWS broadcast) ----
 // Token System User permanen dari WHATSAPP_ACCESS_TOKEN. phoneId default =
 // nomor bisnis produksi +62 881-0261-39498 (bukan secret, hanya routing id).
-const WA_GRAPH_VERSION = "v24.0";
-const WA_DEFAULT_PHONE_ID = "1345016292036690";
+// F3: WA_GRAPH_VERSION pindah ke lib/data/
+// F3: WA_DEFAULT_PHONE_ID pindah ke lib/data/
 function waOutboundConfig(): { token: string; phoneId: string } {
   return {
     token: (process.env.WHATSAPP_ACCESS_TOKEN || "").trim(),
@@ -1327,7 +1261,7 @@ function waOutboundConfig(): { token: string; phoneId: string } {
 // WA_NUMBERS_JSON = [{"id":"<phone_number_id>","label":"CS-1"}, ...].
 // Tanpa env: 1 nomor (PHONE_NUMBER_ID) = perilaku lama. Sticky per user agar
 // konteks tidak pindah nomor; chat baru ke nomor yang jatahnya tersisa.
-const WA_FREE_QUOTA = 1000;
+// F3: WA_FREE_QUOTA pindah ke lib/data/
 const WAQUOTA_FILE = path.join(DATA_DIR, "waquota_db.json");
 interface WaQuotaStore { usage: Record<string, Record<string, number>>; sticky: Record<string, string> }
 let waQuotaCache: WaQuotaStore | null = null;
@@ -1508,7 +1442,7 @@ async function sendWaTemplate(toRaw: string, templateName: string, langCode: str
   }
 }
 // Pembuka jendela 24 jam: template statis (lolos review tanpa variabel).
-const WA_OPENER_TEMPLATE = "info_terbaru_taniai";
+// F3: WA_OPENER_TEMPLATE pindah ke lib/data/
 const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function broadcastWaText(targets: { nama: string; noHp: string }[], body: string): Promise<{
   attempted: number; sent: number; failed: { nama: string; to: string; errorCode?: number; error?: string }[];
@@ -1753,7 +1687,7 @@ function pickFulfilFotoOffer(senderPhone: string): Offer | undefined {
       && o.lines.some((l) => l.farmerId === hit.id && Number(l.alokasiKg) > 0))
     .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))[0];
 }
-const JADWAL_HINT_RE = /(kirim|ambil|antar|diambil|diantar|jam|besok|lusa|senin|selasa|rabu|kamis|jumat|sabtu|minggu|\d{1,2}[:.]\d{2})/i;
+// F3: JADWAL_HINT_RE pindah ke lib/data/
 async function handleFulfilFoto(senderPhone: string, buf: Buffer, mime: string, mediaPath: string, caption: string): Promise<string | null> {
   const o = pickFulfilFotoOffer(senderPhone);
   if (!o) return null;
@@ -2387,7 +2321,7 @@ function offerStatusText(o: Offer, viewer: "buyer" | "farmer"): string {
 // F9: komisi per tier (docs/revenue-streams.md: Tunas 5%, Tumbuh 2%, Panen 0%).
 // FREE = tarif Tunas; PAID lawas = tarif Tumbuh. Selisih negosiasi di atas
 // komisi tier dikembalikan ke petani via top-up harga (pro-petani).
-const TIER_COMMISSION_PCT: Record<string, number> = { FREE: 5, TUNAS: 5, TUMBUH: 2, PANEN: 0, PAID: 2 };
+// F3: TIER_COMMISSION_PCT pindah ke lib/data/
 function tierOfPhone(phone: string): string {
   try {
     const key = normalizePhone(phone) || String(phone || "");
@@ -2484,9 +2418,9 @@ function finalizeOfferDeal(o: Offer, actorPhone: string): { kasId: string | null
 // jual petani (hemat biaya template). Hanya sapaan santai; perintah/draf/
 // negosiasi tak pernah disodori. Jawaban tercatat ke KMD + diteruskan ke
 // penawaran OPEN yang menunggu harga petani yang sama.
-const NUDGE_EVERY_MS = 24 * 60 * 60 * 1000;
+// F3: NUDGE_EVERY_MS pindah ke lib/data/
 // Perintah/fungsional: pesan seperti ini JANGAN disodori (v1 konservatif).
-const NUDGE_SKIPMSG_RE = /batal|blokir|izinkan|setuju|tidak setuju|daftar|tambah|komoditas|panen selesai|tutup komoditas|butuh|cari|carikan|\bbeli\b|membeli|perlu|nyari|order|pesan|stok|ready|siap|tersedia|harga|jual|tawar|minta|budget|deal|cek penawaran|status penawaran|OFR-|kas\b|catat|terjual|laku|saldo|hpp|rekap|analisis|verifikasi|broadcast|manfaat|benefit|program|hama|penyakit|wereng|ulat|tikus|pupuk|dosis|cuaca|bantuan|help|menu|sama|skip|lewati|stop|berhenti|pengingat|lapor harga|saran|masukan|kritik|usulan|keluhan|komplain|lapor|cari|katalog|sudah beli|tambah produk|hapus produk|komisi|kartu|\d/;
+// F3: NUDGE_SKIPMSG_RE pindah ke lib/data/
 function pickNudgeTarget(farmerId: string): { kmd: FarmerCommodity; text: string } | null {
   const rows = komoditasDb.filter((k) => k.farmerId === farmerId && (k.status === "AKTIF" || k.status === "PANEN"));
   if (rows.length === 0) return null;
@@ -3085,7 +3019,7 @@ function handleFastSmalltalk(
 }
 
 // ---- Media AI bersama (dipakai /api/audio-transcribe + /api/wa-media) ----
-const MEDIA_VISION_MODEL = "gemini-3.1-flash-lite"; // multimodal tercepat, teruji akurat
+// F3: MEDIA_VISION_MODEL pindah ke lib/data/
 async function transcribeAudioBuffer(buf: Buffer, mime: string): Promise<{ transcription: string; extracted: any }> {
   const ai = getGemini();
   if (!ai) throw new Error("kunci AI belum valid");
@@ -3142,8 +3076,8 @@ Kembalikan HANYA format JSON valid tanpa tanda markdown:
   };
 }
 // P-vn: teks -> suara (Gemini TTS, PCM 24kHz mono -> OGG/Opus via ffmpeg).
-const TTS_MODEL = "gemini-2.5-flash-preview-tts";
-const TTS_VOICE = "Kore";
+// F3: TTS_MODEL pindah ke lib/data/
+// F3: TTS_VOICE pindah ke lib/data/
 function encodeOpus(pcm: Buffer): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     if (!ffmpegPath) return reject(new Error("ffmpeg tak tersedia"));
@@ -3193,7 +3127,7 @@ async function synthesizeSpeech(text: string): Promise<{ buf: Buffer; mime: stri
 // Pola: keyword-gated (tanpa embedding) -> top-2 entri -> sitasi [REF-xxx] +
 // eskalasi PPL. Dipakai Q&A chat (via callUniversalAI), kalkulator pupuk,
 // dan langkah kedua analisis foto. Bukan RAG vektor; korpus starter dikurasi.
-const REF_GATE_RE = /hama|penyakit|wereng|ulat|tikus|keong|jamur|cendawan|virus|bakteri|gulma|pupuk|dosis|obat|insektisida|fungisida|herbisida|tanaman|sawah|kebun|lahan|panen|padi|jagung|cabai|cabe|bawang|kedelai|agave|daun|akar|buah|bunga|layu|busuk|bercak|kuning|kerdil|keriting/i;
+// F3: REF_GATE_RE pindah ke lib/data/
 type RefHit = { ref: (typeof REFERENSI_PERTANIAN)[number]; skor: number };
 function cariReferensiTani(teks: string, topN = 2): Array<(typeof REFERENSI_PERTANIAN)[number]> {
   try {
@@ -3210,7 +3144,7 @@ function cariReferensiTani(teks: string, topN = 2): Array<(typeof REFERENSI_PERT
     return [];
   }
 }
-const PPL_LINE = "🙏 Pastikan konfirmasi ke PPL/dinas setempat sebelum aplikasi.";
+// F3: PPL_LINE pindah ke lib/data/
 function blokReferensiLLM(tanya: string): string {
   const hits = cariReferensiTani(tanya, 2);
   if (hits.length === 0) return "";
@@ -3314,7 +3248,7 @@ async function generateMediaWithFallback(ai: any, contents: any): Promise<string
 // pendaftaran multi-pesan via WA tak pernah lengkap tanpa ini. TTL 30 mnt, maks
 // 500 pengirim. Restart = draf hilang (terdokumentasi, bukan bug).
 const waDrafts = new Map<string, { farmer: any; supplier: any; cash: any; stock: any; hpp: any; updatedAt: number }>();
-const WA_DRAFT_TTL_MS = 30 * 60 * 1000;
+// F3: WA_DRAFT_TTL_MS pindah ke lib/data/
 function blankWaDraft() { return { farmer: {}, supplier: {}, cash: {}, stock: {}, hpp: {} }; }
 function getWaDraft(phone?: string) {
   if (!phone) return blankWaDraft();
@@ -3482,19 +3416,7 @@ function resolveChatSupplier(senderPhone: string | undefined, text: string): Sup
 }
 
 // ---------- ERP Chat: ekstraksi (cerminan extractFarmerFromText) ----------
-const CASH_KAT_MAP: Array<[string, RegExp]> = [
-  ["Penjualan Panen", /jual|terjual|panen laku|penjualan/],
-  ["Subsidi/Bantuan", /subsidi|bantuan|blt/],
-  ["Pinjaman", /pinjam|hutang|kredit|kridit/],
-  ["Benih", /benih|bibit/],
-  ["Pupuk", /pupuk|urea|npk|\bza\b|sp-?36|kcl|organik/],
-  ["Pestisida", /pestisida|insektisida|fungisida|herbisida|obat|racun/],
-  ["Upah Tenaga", /upah|gaji|buruh|tenaga|borong/],
-  ["Sewa Lahan/Alat", /sewa|traktor|bajak/],
-  ["Transportasi", /transport|ongkir|bensin|angkut/],
-  ["Irigasi/BBM", /irigasi|bbm|solar|pompa|diesel/],
-  ["Cicilan", /cicil|angsur/],
-];
+// F3: CASH_KAT_MAP pindah ke lib/data/
 
 function extractCashFromText(
   text: string,
@@ -4349,7 +4271,7 @@ async function callGeminiGenerate(
 // 7000: jawaban terstruktur LLM p50 ~5-6 dtk; 1 dtk margin ke budget 8 dtk.
 const ACK_AFTER_MS = Math.max(1000, Number(process.env.ACK_AFTER_MS || "7000") || 7000);
 const ACK_BG_CAP_MS = Math.max(15000, Number(process.env.ACK_BG_CAP_MS || "45000") || 45000);
-const ACK_TEXT = "⏳ Mohon izin memproses pertanyaan Anda, mohon tunggu sebentar. Jawabannya akan saya kirim segera setelah siap.";
+// F3: ACK_TEXT pindah ke lib/data/
 const ACK_UNKNOWN = "Maaf, saya belum mengetahui hal ini. Terima kasih, ini akan menjadi bahan pengembangan Hai Tani.";
 // F3: extractAckReplyText pindah ke lib/util.ts
 // Susulan ack: kirim jawaban asli (v1 answer-only, tanpa simpan draf/registrasi).
@@ -6055,11 +5977,7 @@ export function createServerApp() {
     bumpCacheHit: (tokens) => { totalCacheHits++; totalTokensSavedEstimate += tokens; },
     ACK_AFTER_MS,
     ACK_BG_CAP_MS,
-    ACK_TEXT,
-    AFFILIATE_PCT,
     TRAINING_DIR,
-    HARGA_ALIAS,
-    TIER_COMMISSION_PCT,
     sleepMs,
     hargaKeyHit,
     formatHargaPasarReply,

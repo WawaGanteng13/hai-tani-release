@@ -32,6 +32,8 @@ import {
 } from "../chat/format";
 import { nextId } from "../next-id";
 import { enqueueSheetSync } from "../sheets-sync";
+import { HARGA_ALIAS } from "../data/market";
+import { ACK_TEXT, AFFILIATE_PCT, TIER_COMMISSION_PCT } from "../data/config";
 
 export interface ChatDeps {
   getFarmers: () => FarmerRecord[];
@@ -51,12 +53,8 @@ export interface ChatDeps {
   bumpCacheHit: (tokensSaved: number) => void;
   ACK_AFTER_MS: number;
   ACK_BG_CAP_MS: number;
-  ACK_TEXT: string;
-  AFFILIATE_PCT: number;
   TRAINING_DIR: string;
   sleepMs: (ms: number) => Promise<any>;
-  HARGA_ALIAS: Array<{ keys: string[]; match: string[] }>;
-  TIER_COMMISSION_PCT: Record<string, number>;
   hargaKeyHit: (...args: any[]) => any;
   formatHargaPasarReply: (...args: any[]) => any;
   trainingLog: (...args: any[]) => any;
@@ -1413,7 +1411,7 @@ export function registerChatRoutes(app: any, deps: ChatDeps): void {
         deps.saveProductsToDisk();
         deps.bumpDataVersion();
         deps.emitCanonicalEvent({ source: "wa-chat", entity: "product", entityId: p.id, action: "create", actor: effPhone || senderPhone, payload: { supplierId: p.supplierId, hargaNormal: harga } });
-        return affReply(`✅ Produk *${p.nama}* tercatat (\`${p.id}\`, ${kat}, Rp${harga.toLocaleString("id-ID")}/${satuan}, ${tokoHit.nama}).\nKomisi afiliasi ${deps.AFFILIATE_PCT}% berlaku tiap laporan pembelian.`,
+        return affReply(`✅ Produk *${p.nama}* tercatat (\`${p.id}\`, ${kat}, Rp${harga.toLocaleString("id-ID")}/${satuan}, ${tokoHit.nama}).\nKomisi afiliasi ${AFFILIATE_PCT}% berlaku tiap laporan pembelian.`,
           ["Lihat Katalog", "📊 Rekap Semua Petani"]);
       }
       const mHapus = isAdmin && msgD.match(/^\s*hapus produk\s+(PRD-\d+)\s*$/i);
@@ -1429,7 +1427,7 @@ export function registerChatRoutes(app: any, deps: ChatDeps): void {
       if (mKom) {
         const r = deps.receiveCommission(mKom[1].toUpperCase(), String(effPhone || senderPhone || ""));
         if (!r) return affReply(`⚠️ ${mKom[1].toUpperCase()} tidak ditemukan / sudah diterima.`, ["Lihat Katalog"]);
-        return affReply(`✅ Komisi *Rp${r.aff.komisiRp.toLocaleString("id-ID")}* (${deps.AFFILIATE_PCT}% ${r.aff.id}) masuk kas \`${r.kasId}\` (Kategori: Komisi Affiliate).`,
+        return affReply(`✅ Komisi *Rp${r.aff.komisiRp.toLocaleString("id-ID")}* (${AFFILIATE_PCT}% ${r.aff.id}) masuk kas \`${r.kasId}\` (Kategori: Komisi Affiliate).`,
           ["Lihat Katalog", "📊 Rekap Semua Petani"]);
       }
       if (isAdmin && /^\s*lihat katalog\s*$/i.test(msgD)) {
@@ -1460,7 +1458,7 @@ export function registerChatRoutes(app: any, deps: ChatDeps): void {
         const hits = deps.matchProducts(teks, 1);
         if (hits.length === 0) return affReply("⚠️ Produk tidak ada di katalog toko mitra. Ketik *katalog* untuk daftar persis, lalu lapor: *sudah beli <nama>*.", ["Katalog"]);
         const a = deps.logAffiliate(String(effPhone || senderPhone || ""), hits[0], hargaLap);
-        return affReply(`🧾 Terima kasih laporannya! Tercatat \`${a.id}\`:\n• ${a.namaProduk} @ ${a.toko}\n• Harga: Rp${a.hargaRp.toLocaleString("id-ID")} → komisi ${deps.AFFILIATE_PCT}% = *Rp${a.komisiRp.toLocaleString("id-ID")}* untuk kas Hai Tani.\n\nSebutkan ke toko bahwa Bpk/Ibu dirujuk Hai Tani ya. 🙏`,
+        return affReply(`🧾 Terima kasih laporannya! Tercatat \`${a.id}\`:\n• ${a.namaProduk} @ ${a.toko}\n• Harga: Rp${a.hargaRp.toLocaleString("id-ID")} → komisi ${AFFILIATE_PCT}% = *Rp${a.komisiRp.toLocaleString("id-ID")}* untuk kas Hai Tani.\n\nSebutkan ke toko bahwa Bpk/Ibu dirujuk Hai Tani ya. 🙏`,
           ["Katalog", "Cek Harga Pasar Hari Ini"]);
       }
     }
@@ -1493,7 +1491,7 @@ export function registerChatRoutes(app: any, deps: ChatDeps): void {
         // diarahkan ke info langganan; admin "kartu TANI-xxx" tak berubah.
         const tierK = f ? deps.tierOfPhone(f.noHp || "") : "FREE";
         if (f && tierK !== "TUMBUH" && tierK !== "PANEN" && tierK !== "PAID") {
-          return kartuReply(`Kartu registrasi QR adalah manfaat tier *Tumbuh* ke atas.\n\nTier kamu saat ini: *${tierK}* (komisi ${deps.TIER_COMMISSION_PCT[tierK] ?? 5}%).\n\nKetik *langganan* untuk info tier & cara upgrade.`, ["Langganan", "Bantuan"]);
+          return kartuReply(`Kartu registrasi QR adalah manfaat tier *Tumbuh* ke atas.\n\nTier kamu saat ini: *${tierK}* (komisi ${TIER_COMMISSION_PCT[tierK] ?? 5}%).\n\nKetik *langganan* untuk info tier & cara upgrade.`, ["Langganan", "Bantuan"]);
         }
         if (!f) return kartuReply("ℹ️ Nomor ini belum terdaftar sebagai petani. Ketik *daftar* untuk mendaftar, lalu kartu bisa dicetak.", ["Daftar", "Bantuan"]);
         const base = deps.kartuPublicBase(String((req as any)?.get?.("host") || ""));
@@ -1510,7 +1508,7 @@ export function registerChatRoutes(app: any, deps: ChatDeps): void {
       if (/^\s*(mau\s+|daftar\s+|cara\s+|info\s+|biaya\s+|harga\s+)?langganan\s*\??\s*$/i.test(msgL)) {
         const meL = normalizePhone(String(effPhone || senderPhone || ""));
         const myTier = deps.tierOfPhone(meL);
-        const myPct = deps.TIER_COMMISSION_PCT[myTier] ?? 5;
+        const myPct = TIER_COMMISSION_PCT[myTier] ?? 5;
         return res.json({
           reply: `*Langganan Hai Tani*\n\nTier kamu saat ini: *${myTier}* (komisi ${myPct}%).\n\n- *Tunas* — Gratis. Komisi 5% per deal.\n- *Tumbuh* — Rp25rb/bln. Komisi 2% + kartu registrasi QR.\n- *Panen* — Rp75rb/bln. Komisi 0%.\n\n*Cara bayar:* transfer ke rekening Hai Tani (minta nomor rekening ke admin/PPL), lalu kirim bukti transfer di chat ini. Admin verifikasi & tier aktif maks. 1x24 jam.\n\nDasbor harga & peta publik tetap gratis tanpa login.`,
           quickReplies: ["Cek Harga Pasar Hari Ini", "Bantuan"],
@@ -2033,7 +2031,7 @@ export function registerChatRoutes(app: any, deps: ChatDeps): void {
       const hasHargaWordTop = /harga|anomali|inflasi/.test(lowerAdminMsgTop);
       const hasPasarPriceTop =
         /pasar/.test(lowerAdminMsgTop) &&
-        (/berapa/.test(lowerAdminMsgTop) || deps.HARGA_ALIAS.some((a) => a.keys.some((k) => deps.hargaKeyHit(lowerAdminMsgTop, k))));
+        (/berapa/.test(lowerAdminMsgTop) || HARGA_ALIAS.some((a) => a.keys.some((k) => deps.hargaKeyHit(lowerAdminMsgTop, k))));
       if (
         (hasHargaWordTop || hasPasarPriceTop) &&
         (!/daftar|tambah|input|catat|simpan|masukkan/.test(lowerAdminMsgTop) || /daftar harga/.test(lowerAdminMsgTop)) // P0-2
@@ -2112,7 +2110,7 @@ BATASAN & ATURAN PANJANG JAWABAN (HEMAT TOKEN):
             deps.emitCanonicalEvent({ source: "wa-chat", entity: "ack", entityId: `ack-${Date.now().toString(36)}`, action: "ack", actor: effPhone || senderPhone, payload: { kind: "admin" } });
             deps.deliverAckFollowup("admin", String(effPhone || senderPhone || ""), String(message || ""), p);
             return res.json({
-              reply: deps.ACK_TEXT,
+              reply: ACK_TEXT,
               quickReplies: ["📊 Rekapitulasi Lengkap", "Bantuan"],
               extracted: currentDraft || {},
               isComplete: true,
@@ -2397,7 +2395,7 @@ BATASAN & ATURAN PANJANG JAWABAN (HEMAT TOKEN):
       const hasHargaWordTopF = /harga|anomali|inflasi/.test(lowerFarmerMsgTop);
       const hasPasarPriceTopF =
         /pasar/.test(lowerFarmerMsgTop) &&
-        (/berapa/.test(lowerFarmerMsgTop) || deps.HARGA_ALIAS.some((a) => a.keys.some((k) => deps.hargaKeyHit(lowerFarmerMsgTop, k))));
+        (/berapa/.test(lowerFarmerMsgTop) || HARGA_ALIAS.some((a) => a.keys.some((k) => deps.hargaKeyHit(lowerFarmerMsgTop, k))));
       if (
         (hasHargaWordTopF || hasPasarPriceTopF) &&
         (!/daftar|tambah|input|catat|simpan|masukkan/.test(lowerFarmerMsgTop) || /daftar harga/.test(lowerFarmerMsgTop)) // P0-2
@@ -2440,7 +2438,7 @@ BATASAN & ATURAN PANJANG JAWABAN (HEMAT TOKEN):
           deps.emitCanonicalEvent({ source: "wa-chat", entity: "ack", entityId: `ack-${Date.now().toString(36)}`, action: "ack", actor: effPhone || senderPhone, payload: { kind: "petani" } });
           deps.deliverAckFollowup("petani", String(effPhone || senderPhone || ""), String(message || ""), p);
           return res.json({
-            reply: deps.ACK_TEXT,
+            reply: ACK_TEXT,
             quickReplies: ["Cek Harga Pasar", "Bantuan"],
             extracted: currentDraft || {},
             isComplete: true,
