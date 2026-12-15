@@ -83,6 +83,7 @@ import { registerErpRoutes } from "./lib/routes/erp";
 import { registerOffersRoutes } from "./lib/routes/offers";
 import { registerNotificationsRoutes } from "./lib/routes/notifications";
 import { registerChatOpsRoutes } from "./lib/routes/chat-ops";
+import { registerPricesRoutes } from "./lib/routes/prices";
 import multer from "multer";
 
 dotenv.config();
@@ -6063,99 +6064,26 @@ export function createServerApp() {
     },
   );
 
-  // GET market commodities & anomaly prices
-  app.get("/api/commodities", (_req, res) => {
-    res.json(commoditiesDb);
+  // F3: harga/komoditas/needs pindah ke lib/routes/prices.ts
+  registerPricesRoutes(app, {
+    getCommodities: () => commoditiesDb,
+    getFruitPrices: () => fruitPricesDb,
+    getNeeds: () => needsDb,
+    getFarmers: () => farmersDb,
+    getSuppliers: () => suppliersDb,
+    fetchHargaPasar,
+    fetchHargaMantung,
+    fetchHargaBuah,
+    saveFruitToDisk,
+    nextFruitId,
+    saveNeedsToDisk,
+    nextNeedId,
+    bumpDataVersion,
+    requireRequesterAdmin,
   });
 
-  app.get("/api/harga-pasar", async (req, res) => {
-    try {
-      const sumber = String((req.query as any)?.sumber || "siska").toLowerCase();
-      if (sumber === "buah") {
-        const b = await fetchHargaBuah();
-        res.json({
-          sumber: "InfoPangan DKI Jakarta + Input Admin",
-          tanggal: b.tanggal,
-          live: b.live,
-          count: b.daftar.length,
-          daftar: b.daftar,
-        });
-        return;
-      }
-      if (sumber === "mantung" || sumber === "semua") {
-        const mt = await fetchHargaMantung();
-        if (sumber === "mantung") {
-          res.json({
-            sumber: "Pasar Mantung Kab. Malang",
-            tanggal: mt.tanggal,
-            live: mt.live,
-            count: mt.daftar.length,
-            daftar: mt.daftar,
-          });
-          return;
-        }
-        const s = await fetchHargaPasar();
-        res.json({
-          sumber: "SISKAPERBAPO Disperindag Jatim + Pasar Mantung Kab. Malang",
-          siska: { tanggal: s.tanggal, live: s.live, count: s.daftar.length, daftar: s.daftar },
-          mantung: { tanggal: mt.tanggal, live: mt.live, count: mt.daftar.length, daftar: mt.daftar },
-        });
-        return;
-      }
-      const { tanggal, daftar, live } = await fetchHargaPasar();
-      res.json({
-        sumber: "SISKAPERBAPO Disperindag Jatim",
-        tanggal,
-        live,
-        count: daftar.length,
-        daftar,
-      });
-    } catch (e: any) {
-      res.status(502).json({ error: "Gagal mengambil harga pasar", detail: String(e?.message || e) });
-    }
-  });
-
-  // Harga buah input admin (digabung sumber live di ?sumber=buah).
-  app.get("/api/fruit-prices", requireSession(), (_req, res) => {
-    res.json(fruitPricesDb);
-  });
-  app.post("/api/fruit-prices", requireSession(), (req, res) => {
-    const gate = requireRequesterAdmin(req.body, (req as any).sessionAdmin);
-    if (!gate.ok) {
-      return res.status(403).json({ error: gate.error });
-    }
-    const nama = String(req.body?.nama || "").trim().slice(0, 60);
-    const satuan = String(req.body?.satuan || "").trim().slice(0, 12) || "kg";
-    const harga = Number(req.body?.harga) || 0;
-    const pasar = String(req.body?.pasar || "").trim().slice(0, 60);
-    if (!nama || harga <= 0) {
-      return res.status(400).json({ error: "nama + harga (>0) wajib." });
-    }
-    const dupe = fruitPricesDb.some((r) => r.nama.toLowerCase() === nama.toLowerCase());
-    if (dupe) {
-      return res.status(409).json({ error: "Buah ini sudah ada. Hapus dulu untuk ganti harga." });
-    }
-    const rec: FruitPrice = { id: nextFruitId(), nama, satuan, harga, pasar: pasar || undefined, waktuCatat: new Date().toISOString() };
-    fruitPricesDb.unshift(rec);
-    saveFruitToDisk();
-    bumpDataVersion();
-    res.json(rec);
-  });
-  app.delete("/api/fruit-prices/:id", requireSession(), (req, res) => {
-    const gate = requireRequesterAdmin(req.body, (req as any).sessionAdmin);
-    if (!gate.ok) {
-      return res.status(403).json({ error: gate.error });
-    }
-    const id = String(req.params.id || "").toUpperCase();
-    const ix = fruitPricesDb.findIndex((r) => r.id.toUpperCase() === id);
-    if (ix < 0) {
-      return res.status(404).json({ error: "Baris buah tidak ditemukan." });
-    }
-    const [gone] = fruitPricesDb.splice(ix, 1);
-    saveFruitToDisk();
-    bumpDataVersion();
-    res.json({ deleted: gone.id });
-  });
+  // F3: harga-pasar + fruit-prices GET pindah ke lib/routes/prices.ts
+  // F3: fruit-prices POST/DELETE pindah ke lib/routes/prices.ts
 
   // Kemitraan: daftar penawaran buyer (baca; tulis hanya catatan admin).
   registerOffersRoutes(app, {
@@ -6166,137 +6094,11 @@ export function createServerApp() {
     requireRequesterAdmin,
   });
 
-  const NEED_KAT = ["PUPUK", "OBAT", "BIBIT", "LAINNYA"];
-  const NEED_ST = ["BARU", "DIHUBUNGKAN", "TERPENUHI", "BATAL"];
-  app.get("/api/farmer-needs", requireSession(), (_req, res) => {
-    res.json(needsDb);
-  });
-  app.post("/api/farmer-needs", requireSession(), (req, res) => {
-    const gate = requireRequesterAdmin(req.body, (req as any).sessionAdmin);
-    if (!gate.ok) {
-      return res.status(403).json({ error: gate.error });
-    }
-    const farmerId = String(req.body?.farmerId || "").trim();
-    const kategori = String(req.body?.kategori || "").toUpperCase();
-    const item = String(req.body?.item || "").trim().slice(0, 80);
-    const jumlah = String(req.body?.jumlah || "").trim().slice(0, 30) || undefined;
-    const catatan = String(req.body?.catatan || "").trim().slice(0, 300) || undefined;
-    if (!farmersDb.some((f) => f.id === farmerId)) {
-      return res.status(400).json({ error: "farmerId tidak dikenal." });
-    }
-    if (!NEED_KAT.includes(kategori) || !item) {
-      return res.status(400).json({ error: "kategori (PUPUK/OBAT/BIBIT/LAINNYA) + item wajib." });
-    }
-    const now = new Date().toISOString();
-    const rec: FarmerNeed = { id: nextNeedId(), farmerId, kategori: kategori as NeedKategori, item, jumlah, status: "BARU", catatan, createdAt: now, updatedAt: now };
-    needsDb.unshift(rec);
-    saveNeedsToDisk();
-    bumpDataVersion();
-    res.json(rec);
-  });
-  app.patch("/api/farmer-needs/:id", requireSession(), (req, res) => {
-    const gate = requireRequesterAdmin(req.body, (req as any).sessionAdmin);
-    if (!gate.ok) {
-      return res.status(403).json({ error: gate.error });
-    }
-    const id = String(req.params.id || "").toUpperCase();
-    const n = needsDb.find((x) => x.id.toUpperCase() === id);
-    if (!n) {
-      return res.status(404).json({ error: "Kebutuhan tidak ditemukan." });
-    }
-    if (req.body?.status !== undefined) {
-      const st = String(req.body.status || "").toUpperCase();
-      if (!NEED_ST.includes(st)) {
-        return res.status(400).json({ error: "status tidak dikenal." });
-      }
-      n.status = st as NeedStatus;
-    }
-    if (req.body?.supplierId !== undefined) {
-      const sid = String(req.body.supplierId || "").trim();
-      if (sid && !suppliersDb.some((s) => s.id === sid)) {
-        return res.status(400).json({ error: "supplierId tidak dikenal." });
-      }
-      n.supplierId = sid || undefined;
-      if (sid && n.status === "BARU") n.status = "DIHUBUNGKAN";
-    }
-    if (req.body?.item !== undefined) {
-      const item = String(req.body.item || "").trim().slice(0, 80);
-      if (!item) {
-        return res.status(400).json({ error: "item tidak boleh kosong." });
-      }
-      n.item = item;
-    }
-    if (req.body?.jumlah !== undefined) n.jumlah = String(req.body.jumlah || "").trim().slice(0, 30) || undefined;
-    if (req.body?.catatan !== undefined) n.catatan = String(req.body.catatan || "").trim().slice(0, 300) || undefined;
-    n.updatedAt = new Date().toISOString();
-    saveNeedsToDisk();
-    bumpDataVersion();
-    res.json(n);
-  });
-  app.delete("/api/farmer-needs/:id", requireSession(), (req, res) => {
-    const gate = requireRequesterAdmin(req.body, (req as any).sessionAdmin);
-    if (!gate.ok) {
-      return res.status(403).json({ error: gate.error });
-    }
-    const id = String(req.params.id || "").toUpperCase();
-    const ix = needsDb.findIndex((r) => r.id.toUpperCase() === id);
-    if (ix < 0) {
-      return res.status(404).json({ error: "Kebutuhan tidak ditemukan." });
-    }
-    const [gone] = needsDb.splice(ix, 1);
-    saveNeedsToDisk();
-    bumpDataVersion();
-    res.json({ deleted: gone.id });
-  });
+  // F3: farmer-needs pindah ke lib/routes/prices.ts
+  // F3: farmer-needs POST pindah ke lib/routes/prices.ts
+  // F3: farmer-needs PATCH/DELETE pindah ke lib/routes/prices.ts
 
-  // POST simulate or update commodity price
-  app.post("/api/commodities/update", requireSession(), (req, res) => {
-    const gate = requireRequesterAdmin(req.body, (req as any).sessionAdmin);
-    if (!gate.ok) {
-      return res.status(403).json({ error: gate.error });
-    }
-    const { id, hargaBaru, penyebab } = req.body;
-    const item = commoditiesDb.find((c) => c.id === id);
-    if (!item) {
-      return res.status(404).json({ error: "Komoditas tidak ditemukan" });
-    }
-
-    const hargaLama = item.hargaSekarang;
-    const baru = Number(hargaBaru) || hargaLama;
-    const perubahan = ((baru - item.hargaKemarin) / item.hargaKemarin) * 100;
-
-    item.hargaKemarin = hargaLama;
-    item.hargaSekarang = baru;
-    item.perubahanPersen = Number(perubahan.toFixed(2));
-    item.tanggalUpdate = new Date().toLocaleDateString("id-ID", { day: "2-digit", month: "short", year: "numeric" });
-
-    // Evaluate anomaly thresholds (+/- 15%)
-    if (item.perubahanPersen >= 20) {
-      item.statusAnomali = "LONJAKAN_EKSTREM";
-      item.pesanAnomali = `Lonjakan ekstrem (+${item.perubahanPersen}%) akibat fluktuasi pasokan dan cuaca. ${penyebab || ""}`;
-    } else if (item.perubahanPersen <= -20) {
-      item.statusAnomali = "PENURUNAN_DRASTIS";
-      item.pesanAnomali = `Penurunan drastis (${item.perubahanPersen}%) di bawah acuan pasar. ${penyebab || ""}`;
-    } else if (Math.abs(item.perubahanPersen) >= 10) {
-      item.statusAnomali = "PERINGATAN_FLUKTUASI";
-      item.pesanAnomali = `Perubahan harga signifikan (${item.perubahanPersen}%). Pantau ketat dinamika pasar.`;
-    } else {
-      item.statusAnomali = "NORMAL";
-      item.pesanAnomali = "Kondisi harga relatif stabil dalam rentang normal.";
-    }
-
-    // Append to trend
-    item.tren7Hari.push({
-      tanggal: new Date().toLocaleDateString("id-ID", { day: "2-digit", month: "short" }),
-      harga: baru,
-    });
-    if (item.tren7Hari.length > 7) {
-      item.tren7Hari.shift();
-    }
-
-    bumpDataVersion();
-    res.json(item);
-  });
+  // F3: commodities/update pindah ke lib/routes/prices.ts
 
   // POST jalankan detektor EWS sekarang atas data cache (admin).
   registerNotificationsRoutes(app, {
