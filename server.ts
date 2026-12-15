@@ -62,6 +62,7 @@ import {
 import { initSession, readSessionAsync, sessionsHydrate, requireSession } from "./lib/session";
 import { registerAuthRoutes } from "./lib/routes/auth";
 import { registerFarmersRoutes } from "./lib/routes/farmers";
+import { registerSuppliersRoutes } from "./lib/routes/suppliers";
 import multer from "multer";
 
 dotenv.config();
@@ -5660,79 +5661,14 @@ export function createServerApp() {
   });
 
   // GET all agricultural suppliers / kiosks / offtakers
-  app.get("/api/suppliers", requireSession(), (_req, res) => {
-    res.json(suppliersDb);
-  });
-
-  // POST add new supplier / saprodi partner
-  app.post("/api/suppliers", requireSession(), (req, res) => {
-    const data = req.body;
-    const gateS = requireAdminOrSelf(data, data?.kontak);
-    if (!gateS.ok) {
-      return res.status(403).json({ error: gateS.error });
-    }
-    if (!data.nama) {
-      return res.status(400).json({ error: "Nama supplier/kios wajib diisi." });
-    }
-
-    const newSupplier = saveSupplierRecord(data, (req as any).sessionAdmin, data?.kontak, "dashboard");
-    res.status(201).json(newSupplier);
-  });
-
-  // PUT update supplier
-  app.put("/api/suppliers/:id", requireSession(), (req, res) => {
-    const { id } = req.params;
-    const data = req.body;
-    const gate = requireRequesterAdmin(data, (req as any).sessionAdmin);
-    if (!gate.ok) {
-      return res.status(403).json({ error: gate.error });
-    }
-    const idx = suppliersDb.findIndex((s) => s.id === id);
-    if (idx === -1) {
-      return res.status(404).json({ error: "Supplier tidak ditemukan." });
-    }
-
-    const current = suppliersDb[idx];
-    const updated: SupplierRecord = {
-      ...current,
-      nama: data.nama !== undefined ? data.nama : current.nama,
-      kategori: data.kategori !== undefined ? data.kategori : current.kategori,
-      kontak: data.kontak !== undefined ? data.kontak : current.kontak,
-      alamat: data.alamat !== undefined ? data.alamat : current.alamat,
-      kabupaten: data.kabupaten !== undefined ? data.kabupaten : current.kabupaten,
-      latitude: data.latitude !== undefined ? Number(data.latitude) : current.latitude,
-      longitude: data.longitude !== undefined ? Number(data.longitude) : current.longitude,
-      statusKemitraan: data.statusKemitraan !== undefined ? data.statusKemitraan : current.statusKemitraan,
-      produkUnggulan: Array.isArray(data.produkUnggulan) ? data.produkUnggulan : current.produkUnggulan,
-      stokTersedia: data.stokTersedia !== undefined ? data.stokTersedia : current.stokTersedia,
-      radiusLayananKm: data.radiusLayananKm !== undefined ? Number(data.radiusLayananKm) : current.radiusLayananKm,
-      jamBuka: data.jamBuka !== undefined ? data.jamBuka : current.jamBuka,
-      petaniBinaanCount: data.petaniBinaanCount !== undefined ? Number(data.petaniBinaanCount) : current.petaniBinaanCount,
-      catatan: data.catatan !== undefined ? data.catatan : current.catatan,
-      syncStatus: "synced",
-    };
-
-    suppliersDb[idx] = updated;
-    saveSuppliersToDisk();
-    bumpDataVersion();
-    res.json(updated);
-  });
-
-  // DELETE supplier by ID
-  app.delete("/api/suppliers/:id", requireSession(), (req, res) => {
-    const { id } = req.params;
-    const gate = requireRequesterAdmin(req.body, (req as any).sessionAdmin);
-    if (!gate.ok) {
-      return res.status(403).json({ error: gate.error });
-    }
-    const before = suppliersDb.length;
-    suppliersDb = suppliersDb.filter((s) => s.id !== id);
-    if (suppliersDb.length === before) {
-      return res.status(404).json({ error: "Supplier tidak ditemukan." });
-    }
-    saveSuppliersToDisk();
-    bumpDataVersion();
-    res.json({ success: true, message: `Data supplier ${id} berhasil dihapus.` });
+  registerSuppliersRoutes(app, {
+    getSuppliers: () => suppliersDb,
+    setSuppliers: (rows) => { suppliersDb = rows; },
+    saveSuppliers: saveSuppliersToDisk,
+    bumpDataVersion,
+    saveSupplierRecord,
+    requireAdminOrSelf,
+    requireRequesterAdmin,
   });
 
   // GET CSV export for suppliers (Google Sheets Lembar 2)

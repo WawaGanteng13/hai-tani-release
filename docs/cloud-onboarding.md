@@ -197,6 +197,9 @@ Urutan aman (jangan dibalik):
 
 ## Rollback
 
+- Data Firestore: PITR aktif (7 hari) + backup terjadwal harian retensi 7 hari
+  + delete protection. Pulihkan: `gcloud firestore databases restore ...`
+  (lihat `gcloud firestore databases restore --help`).
 - Revisi gagal: Cloud Run > Revisions > alihkan traffic ke revisi lama.
 - Darurat: prod lokal masih utuh — arahkan `BACKEND_URL`/`VITE_BACKEND_URL`
   kembali ke tunnel lokal + redeploy Vercel.
