@@ -230,3 +230,37 @@ export function extractAckReplyText(text: string): string {
   }
   return t.slice(0, 3500);
 }
+
+// F3: kupas balasan LLM yang membungkus ganda ("reply": "{...}") atau terpotong.
+// Input non-JSON dikembalikan apa adanya.
+export function unwrapNestedReply(text: string): string {
+  const t = String(text || "");
+  const s = t.trim();
+  if (!s.startsWith("{")) return t;
+  try {
+    const inner = JSON.parse(s);
+    if (inner && typeof inner.reply === "string") return unwrapNestedReply(inner.reply);
+    return t;
+  } catch {
+    // JSON terpotong: ambil nilai "reply" hingga kutip penutup ATAU akhir string.
+    const m = s.match(/"reply"\s*:\s*"/);
+    if (!m || m.index === undefined) return t;
+    let raw = "";
+    let esc = false;
+    for (let i = m.index + m[0].length; i < s.length; i++) {
+      const c = s[i];
+      if (esc) { raw += "\\" + c; esc = false; continue; }
+      if (c === "\\") { esc = true; continue; }
+      if (c === '"') break;
+      raw += c;
+    }
+    if (esc) raw += "\\";
+    try {
+      const unesc = JSON.parse('"' + raw + '"');
+      return String(unesc).trim() ? String(unesc) : t;
+    } catch {
+      const manual = raw.replace(/\\n/g, "\n").replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+      return manual.trim() ? manual : t;
+    }
+  }
+}
