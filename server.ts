@@ -89,6 +89,7 @@ import { registerAdminsRoutes } from "./lib/routes/admins";
 import { registerSheetsRoutes } from "./lib/routes/sheets";
 import { registerMiscRoutes } from "./lib/routes/misc";
 import { registerAiRoutes } from "./lib/routes/ai";
+import { registerProvidersRoutes } from "./lib/routes/providers";
 import multer from "multer";
 
 dotenv.config();
@@ -4839,170 +4840,27 @@ export function createServerApp() {
     waQuota,
   });
 
-  // GET 9Router Gateway status & model discovery
-  app.get("/api/9router/status", requireSession(), async (_req, res) => {
-    const cfg = getNineRouterConfig();
-    const health = await checkNineRouterHealth();
-    let availableModels: string[] = [];
-
-    if (cfg.isConfigured && health.ok) {
-      try {
-        const headers: Record<string, string> = {};
-        if (cfg.key) headers["Authorization"] = `Bearer ${cfg.key}`;
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 4000);
-        const mRes = await fetch(`${cfg.url}/v1/models`, { headers, signal: controller.signal });
-        clearTimeout(timeout);
-        if (mRes.ok) {
-          const mData: any = await mRes.json();
-          if (Array.isArray(mData?.data)) {
-            availableModels = mData.data.map((m: any) => m.id).slice(0, 20);
-          }
-        }
-      } catch {}
-    }
-
-    const geminiAvailable = !!getGemini();
-    const metaCfg = getMetaModelConfig();
-    const metaHealth = metaCfg.isConfigured ? await checkMetaModelHealth() : { ok: false, message: "META_MODEL_KEY belum dikonfigurasi." };
-    const activeProvider = metaCfg.isConfigured && metaHealth.ok
-      ? "meta"
-      : (cfg.isConfigured && health.ok ? "9router" : (geminiAvailable ? "gemini" : "rule_based"));
-
-    res.json({
-      configured: cfg.isConfigured,
-      url: cfg.url,
-      hasKey: Boolean(cfg.key),
-      model: cfg.model,
-      healthy: health.ok,
-      latencyMs: health.latencyMs,
-      message: health.message,
-      activeProvider,
-      availableModels,
-      meta: {
-        configured: metaCfg.isConfigured,
-        model: metaCfg.model,
-        healthy: metaHealth.ok,
-        latencyMs: (metaHealth as any).latencyMs,
-        message: metaHealth.message,
-      },
-    });
+  // F3: status provider AI pindah ke lib/routes/providers.ts
+  registerProvidersRoutes(app, {
+    getNineRouterConfig,
+    checkNineRouterHealth,
+    getMetaModelConfig,
+    checkMetaModelHealth,
+    getGemini,
+    layaUrl: LAYA_URL,
+    intentEngine: INTENT_ENGINE,
+    layaCooldownRemainingSec: () => Date.now() < layaUnavailableUntil
+      ? Math.max(0, Math.round((layaUnavailableUntil - Date.now()) / 1000))
+      : 0,
+    isLayaDown: () => Date.now() < layaUnavailableUntil,
+    isGeminiDecisionDown: () => Date.now() < geminiDecisionUnavailableUntil,
+    decisionCacheSize: () => decisionCache.size,
+    getDecisionIntent,
   });
 
-  // GET Meta Model API status & model discovery
-  app.get("/api/meta/status", requireSession(), async (_req, res) => {
-    const cfg = getMetaModelConfig();
-    const health = await checkMetaModelHealth();
-    let availableModels: string[] = [];
+  // F3: meta/status pindah ke lib/routes/providers.ts
 
-    if (cfg.isConfigured && health.ok) {
-      try {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 6000);
-        const mRes = await fetch(`${cfg.url}/models`, {
-          headers: { Authorization: `Bearer ${cfg.key}` },
-          signal: controller.signal,
-        });
-        clearTimeout(timeout);
-        if (mRes.ok) {
-          const mData: any = await mRes.json();
-          if (Array.isArray(mData?.data)) {
-            availableModels = mData.data.map((m: any) => m.id).slice(0, 20);
-          }
-        }
-      } catch {}
-    }
-
-    res.json({
-      configured: cfg.isConfigured,
-      url: cfg.url,
-      hasKey: Boolean(cfg.key),
-      model: cfg.model,
-      healthy: health.ok,
-      latencyMs: health.latencyMs,
-      message: health.message,
-      availableModels,
-    });
-  });
-
-  // GET Laya Intent Engine status
-  app.get("/api/laya/status", requireSession(), async (_req, res) => {
-    const isCircuitOpen = Date.now() < layaUnavailableUntil;
-    let sidecarHealthy = false;
-    let sidecarData: any = null;
-    let latencyMs = 0;
-
-    if (LAYA_URL && !isCircuitOpen) {
-      const t0 = Date.now();
-      try {
-        const c = new AbortController();
-        const t = setTimeout(() => c.abort(), 1500);
-        const r = await fetch(`${LAYA_URL}/health`, { signal: c.signal });
-        clearTimeout(t);
-        latencyMs = Date.now() - t0;
-        if (r.ok) {
-          sidecarHealthy = true;
-          sidecarData = await r.json();
-        }
-      } catch (e: any) {
-        sidecarData = { error: e.message };
-      }
-    }
-
-    res.json({
-      configured: !!LAYA_URL,
-      url: LAYA_URL,
-      decisionEngine: INTENT_ENGINE,
-      geminiDecision: { available: !!getGemini(), down: Date.now() < geminiDecisionUnavailableUntil },
-      healthy: sidecarHealthy,
-      circuitBreakerActive: isCircuitOpen,
-      circuitBreakerCooldownRemainingSec: isCircuitOpen
-        ? Math.max(0, Math.round((layaUnavailableUntil - Date.now()) / 1000))
-        : 0,
-      latencyMs,
-      sidecarDetails: sidecarData,
-      cacheStats: {
-        cachedKeysCount: decisionCache.size,
-        maxKeys: 2000,
-        ttlMs: 600000,
-      },
-      engineSpecs: {
-        repo: "https://github.com/NandhaKishorM/laya",
-        huggingface: "convaiinnovations/laya",
-        primitive: "choice",
-        confidenceThreshold: 0.5,
-        supportedIntents: ["daftar_lahan", "cek_harga", "hama_pupuk", "supplier", "catat_kas", "catat_stok", "hitung_hpp", "lain"],
-        optimizations: [
-          "Zero-token non-autoregressive decision (sub-50ms)",
-          "Choice primitive avoids noul label sensitivity & score position bias",
-          "Confidence-gated routing (AUROC 0.77 vs act_prob 0.30)",
-          "Physical CPU core capping for thread affinity",
-          "10-min LRU memory cache + 30s automatic circuit breaker",
-        ],
-      },
-    });
-  });
-
-  // POST test Laya decision endpoint
-  app.post("/api/laya/decide", requireSession(), async (req, res) => {
-    const { text } = req.body || {};
-    if (!text || typeof text !== "string") {
-      return res.status(400).json({ error: "Text string is required" });
-    }
-    const t0 = Date.now();
-    const decisionResult = await getDecisionIntent(text);
-    const latencyMs = Date.now() - t0;
-
-    res.json({
-      text,
-      result: decisionResult,
-      latencyMs,
-      source: decisionResult ? (decisionResult.source || "laya_engine") : "fallback_heuristic",
-      layaAvailable: INTENT_ENGINE !== "gemini" && Date.now() >= layaUnavailableUntil && !!LAYA_URL,
-      decisionEngine: INTENT_ENGINE,
-      geminiDecisionAvailable: !!getGemini() && Date.now() >= geminiDecisionUnavailableUntil,
-    });
-  });
+  // F3: laya/status + laya/decide pindah ke lib/routes/providers.ts
 
   // GET penjaga kuota Gemini: probe 1 panggilan mungil; bila gagal dan
   // ?alert=1, kirim WA ke semua SUPER_ADMIN aktif. Dipanggil harian oleh
