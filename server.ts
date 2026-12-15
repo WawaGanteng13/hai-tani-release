@@ -106,6 +106,8 @@ import { cleanHost, kartuPublicBase, buildKartuPdf } from "./lib/media/kartu";
 import { createMedia } from "./lib/media/voice-vision";
 import { createTraining } from "./lib/media/training";
 import { cariReferensiTani, blokReferensiLLM, rujukanPupuk } from "./lib/agro/referensi";
+import { createAiCache, AICacheEntry } from "./lib/ai/cache";
+import { createPersistence } from "./lib/persist/save";
 import multer from "multer";
 
 dotenv.config();
@@ -146,6 +148,12 @@ let productsDb: ProductRecord[] = [];
 let affiliateDb: AffiliateSale[] = [];
 // Keputusan Wawa: usahakan komisi afiliasi 3% dari harga jual normal.
 // F3: AFFILIATE_PCT pindah ke lib/data/
+
+// Disk-backed persistence directories & paths (di atas: dipakai factory market dkk)
+const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), "data");
+// F3: cache AI + persistensi pindah ke lib/ai/cache.ts + lib/persist/save.ts
+const { aiCache, bumpDataVersion, getDataVersion, bumpCacheHit, getMetrics } = createAiCache();
+const { files, readJsonSafe, writeJsonAtomic, saveFarmersToDisk, saveAdminsToDisk, saveSuppliersToDisk, saveCashToDisk, saveStockToDisk, saveHppToDisk, saveUsersToDisk, saveKomoditasToDisk, saveOffersToDisk, saveFeedbackToDisk, logFeedback, saveDocumentsToDisk, saveProductsToDisk, saveAffiliateToDisk, saveFruitToDisk, nextFruitId, saveNeedsToDisk, nextNeedId, emitCanonicalEvent, loadEventsDb } = createPersistence({ dataDir: DATA_DIR, getFarmers: () => farmersDb, getAdmins: () => adminsDb, getSuppliers: () => suppliersDb, getCash: () => cashDb, getStock: () => stockDb, getHpp: () => hppDb, getUsers: () => usersDb, getKomoditas: () => komoditasDb, getOffers: () => offersDb, getFeedback: () => feedbackDb, getDocuments: () => documentsDb, getProducts: () => productsDb, getAffiliate: () => affiliateDb, getFruit: () => fruitPricesDb, getNeeds: () => needsDb, getEvents: () => eventsDb, setEvents: (arr) => { eventsDb = arr; }, bumpDataVersion });
 
 // Harga pasar live SISKAPERBAPO Disperindag Jatim (cache 30 menit)
 // F3: PasarPrice { pindah ke lib/market/prices.ts
@@ -200,25 +208,9 @@ const { stripHtmlTags, fetchHargaPasar, detectPriceAnomalies, fetchPasarKomodita
 // F3: formatHargaPasarReply pindah ke lib/market/prices.ts
 
 // Disk-backed persistence directories & paths
-const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), "data");
-const FARMERS_FILE = path.join(DATA_DIR, "farmers_db.json");
-const ADMINS_FILE = path.join(DATA_DIR, "admins_db.json");
-const SUPPLIERS_FILE = path.join(DATA_DIR, "suppliers_db.json");
-const CASH_FILE = path.join(DATA_DIR, "cash_db.json");
-const STOCK_FILE = path.join(DATA_DIR, "stock_db.json");
-const HPP_FILE = path.join(DATA_DIR, "hpp_db.json");
-const USERS_FILE = path.join(DATA_DIR, "users_db.json");
-const KOMODITAS_FILE = path.join(DATA_DIR, "komoditas_db.json");
-const OFFERS_FILE = path.join(DATA_DIR, "offers_db.json");
-const FEEDBACK_FILE = path.join(DATA_DIR, "feedback_db.json");
-const FEEDBACK_CSV = path.join(DATA_DIR, "feedback_db.csv");
-const DOCUMENTS_FILE = path.join(DATA_DIR, "documents_db.json");
-const FRUIT_FILE = path.join(DATA_DIR, "fruit_db.json");
-const NEEDS_FILE = path.join(DATA_DIR, "needs_db.json");
 let fruitPricesDb: FruitPrice[] = [];
 let needsDb: FarmerNeed[] = [];
-const PRODUCTS_FILE = path.join(DATA_DIR, "products_db.json");
-const AFFILIATE_FILE = path.join(DATA_DIR, "affiliate_db.json");
+// F3: *_FILE pindah ke lib/persist/save.ts (files)
 
 // Webhook audit logs
 let webhookLogs: Array<{ id: string; timestamp: string; event: string; detail: string; status: string }> = [
@@ -231,18 +223,7 @@ let webhookLogs: Array<{ id: string; timestamp: string; event: string; detail: s
   },
 ];
 
-function readJsonSafe<T>(file: string, fallback: T, label: string): T {
-  try {
-    if (!fs.existsSync(file)) return fallback;
-    return JSON.parse(fs.readFileSync(file, "utf-8")) as T;
-  } catch (err) {
-    console.error(`[Storage] ${label} korup, pakai data awal:`, (err as Error)?.message);
-    try {
-      fs.renameSync(file, `${file}.corrupt-${Date.now()}`);
-    } catch {}
-    return fallback;
-  }
-}
+// F3: readJsonSafe pindah ke lib/persist/save.ts
 
 function initPersistence() {
   try {
@@ -252,11 +233,11 @@ function initPersistence() {
     // Cloud: tolak boot bila data wajib hilang (mis. mount GCS gagal) —
     // jangan sajikan data contoh sebagai prod. Aktif via REQUIRE_DATA_SEED=true.
     // Deploy perdana ke bucket kosong: turunkan flag, deploy, naikkan lagi.
-    if (process.env.REQUIRE_DATA_SEED === "true" && !fs.existsSync(FARMERS_FILE)) {
-      console.error(`[Storage] FATAL: ${FARMERS_FILE} tidak ada (mount ${DATA_DIR} gagal?) — tolak boot.`);
+    if (process.env.REQUIRE_DATA_SEED === "true" && !fs.existsSync(files.farmers)) {
+      console.error(`[Storage] FATAL: ${files.farmers} tidak ada (mount ${DATA_DIR} gagal?) — tolak boot.`);
       process.exit(1);
     }
-    const farmersData = readJsonSafe<unknown>(FARMERS_FILE, [], "farmers_db.json");
+    const farmersData = readJsonSafe<unknown>(files.farmers, [], "farmers_db.json");
     if (Array.isArray(farmersData) && farmersData.length > 0) {
       farmersDb = (farmersData as FarmerRecord[]).map((f: FarmerRecord) => {
         const init = INITIAL_FARMERS.find((i) => i.id === f.id);
@@ -267,92 +248,92 @@ function initPersistence() {
           supplierTerhubungId: f.supplierTerhubungId ?? init?.supplierTerhubungId,
         };
       });
-      console.log(`[Storage] Berhasil memuat ${farmersDb.length} data petani dari disk (${FARMERS_FILE})`);
-    } else if (!fs.existsSync(FARMERS_FILE)) {
+      console.log(`[Storage] Berhasil memuat ${farmersDb.length} data petani dari disk (${files.farmers})`);
+    } else if (!fs.existsSync(files.farmers)) {
       saveFarmersToDisk();
     }
 
-    const adminsData = readJsonSafe<unknown>(ADMINS_FILE, [], "admins_db.json");
+    const adminsData = readJsonSafe<unknown>(files.admins, [], "admins_db.json");
     if (Array.isArray(adminsData) && adminsData.length > 0) {
       adminsDb = adminsData as AdminUser[];
-      console.log(`[Storage] Berhasil memuat ${adminsDb.length} admin dari disk (${ADMINS_FILE})`);
-    } else if (!fs.existsSync(ADMINS_FILE)) {
+      console.log(`[Storage] Berhasil memuat ${adminsDb.length} admin dari disk (${files.admins})`);
+    } else if (!fs.existsSync(files.admins)) {
       saveAdminsToDisk();
     }
 
-    const suppliersData = readJsonSafe<unknown>(SUPPLIERS_FILE, [], "suppliers_db.json");
+    const suppliersData = readJsonSafe<unknown>(files.suppliers, [], "suppliers_db.json");
     if (Array.isArray(suppliersData) && suppliersData.length > 0) {
       suppliersDb = suppliersData as SupplierRecord[];
-      console.log(`[Storage] Berhasil memuat ${suppliersDb.length} data supplier dari disk (${SUPPLIERS_FILE})`);
-    } else if (!fs.existsSync(SUPPLIERS_FILE)) {
+      console.log(`[Storage] Berhasil memuat ${suppliersDb.length} data supplier dari disk (${files.suppliers})`);
+    } else if (!fs.existsSync(files.suppliers)) {
       saveSuppliersToDisk();
     }
 
-    const cashData = readJsonSafe<unknown>(CASH_FILE, [], "cash_db.json");
+    const cashData = readJsonSafe<unknown>(files.cash, [], "cash_db.json");
     if (Array.isArray(cashData) && cashData.length > 0) {
       cashDb = cashData as CashTransaction[];
-      console.log(`[Storage] Berhasil memuat ${cashDb.length} transaksi kas dari disk (${CASH_FILE})`);
+      console.log(`[Storage] Berhasil memuat ${cashDb.length} transaksi kas dari disk (${files.cash})`);
     }
 
-    const stockData = readJsonSafe<unknown>(STOCK_FILE, [], "stock_db.json");
+    const stockData = readJsonSafe<unknown>(files.stock, [], "stock_db.json");
     if (Array.isArray(stockData) && stockData.length > 0) {
       stockDb = stockData as StockMutation[];
-      console.log(`[Storage] Berhasil memuat ${stockDb.length} mutasi stok dari disk (${STOCK_FILE})`);
+      console.log(`[Storage] Berhasil memuat ${stockDb.length} mutasi stok dari disk (${files.stock})`);
     }
 
-    const hppData = readJsonSafe<unknown>(HPP_FILE, [], "hpp_db.json");
+    const hppData = readJsonSafe<unknown>(files.hpp, [], "hpp_db.json");
     if (Array.isArray(hppData) && hppData.length > 0) {
       hppDb = hppData as HppReport[];
-      console.log(`[Storage] Berhasil memuat ${hppDb.length} laporan HPP dari disk (${HPP_FILE})`);
+      console.log(`[Storage] Berhasil memuat ${hppDb.length} laporan HPP dari disk (${files.hpp})`);
     }
 
-    const usersData = readJsonSafe<unknown>(USERS_FILE, [], "users_db.json");
+    const usersData = readJsonSafe<unknown>(files.users, [], "users_db.json");
     if (Array.isArray(usersData) && usersData.length > 0) {
       usersDb = usersData as UserRecord[];
-      console.log(`[Storage] Berhasil memuat ${usersDb.length} user WA dari disk (${USERS_FILE})`);
+      console.log(`[Storage] Berhasil memuat ${usersDb.length} user WA dari disk (${files.users})`);
     }
 
-    const offersData = readJsonSafe<unknown>(OFFERS_FILE, [], "offers_db.json");
+    const offersData = readJsonSafe<unknown>(files.offers, [], "offers_db.json");
     if (Array.isArray(offersData) && offersData.length > 0) {
       offersDb = offersData as Offer[];
-      console.log(`[Storage] Berhasil memuat ${offersDb.length} penawaran negosiasi dari disk (${OFFERS_FILE})`);
+      console.log(`[Storage] Berhasil memuat ${offersDb.length} penawaran negosiasi dari disk (${files.offers})`);
     }
 
-    const feedbackData = readJsonSafe<unknown>(FEEDBACK_FILE, [], "feedback_db.json");
+    const feedbackData = readJsonSafe<unknown>(files.feedback, [], "feedback_db.json");
     if (Array.isArray(feedbackData) && feedbackData.length > 0) {
       feedbackDb = feedbackData as FeedbackRecord[];
-      console.log(`[Storage] Berhasil memuat ${feedbackDb.length} saran/masukan dari disk (${FEEDBACK_FILE})`);
+      console.log(`[Storage] Berhasil memuat ${feedbackDb.length} saran/masukan dari disk (${files.feedback})`);
     }
-    const docData = readJsonSafe<unknown>(DOCUMENTS_FILE, [], "documents_db.json");
+    const docData = readJsonSafe<unknown>(files.documents, [], "documents_db.json");
     if (Array.isArray(docData) && docData.length > 0) {
       documentsDb = docData as DocumentRecord[];
-      console.log(`[Storage] Berhasil memuat ${documentsDb.length} dokumen dari disk (${DOCUMENTS_FILE})`);
+      console.log(`[Storage] Berhasil memuat ${documentsDb.length} dokumen dari disk (${files.documents})`);
     }
-    const prdData = readJsonSafe<unknown>(PRODUCTS_FILE, [], "products_db.json");
+    const prdData = readJsonSafe<unknown>(files.products, [], "products_db.json");
     if (Array.isArray(prdData) && prdData.length > 0) {
       productsDb = prdData as ProductRecord[];
-      console.log(`[Storage] Berhasil memuat ${productsDb.length} produk afiliasi dari disk (${PRODUCTS_FILE})`);
+      console.log(`[Storage] Berhasil memuat ${productsDb.length} produk afiliasi dari disk (${files.products})`);
     }
-    const buhData = readJsonSafe<unknown>(FRUIT_FILE, [], "fruit_db.json");
+    const buhData = readJsonSafe<unknown>(files.fruit, [], "fruit_db.json");
     if (Array.isArray(buhData) && buhData.length > 0) {
       fruitPricesDb = buhData as FruitPrice[];
-      console.log(`[Storage] Berhasil memuat ${fruitPricesDb.length} harga buah admin dari disk (${FRUIT_FILE})`);
+      console.log(`[Storage] Berhasil memuat ${fruitPricesDb.length} harga buah admin dari disk (${files.fruit})`);
     }
-    const ndData = readJsonSafe<unknown>(NEEDS_FILE, [], "needs_db.json");
+    const ndData = readJsonSafe<unknown>(files.needs, [], "needs_db.json");
     if (Array.isArray(ndData) && ndData.length > 0) {
       needsDb = ndData as FarmerNeed[];
-      console.log(`[Storage] Berhasil memuat ${needsDb.length} kebutuhan saprodi dari disk (${NEEDS_FILE})`);
+      console.log(`[Storage] Berhasil memuat ${needsDb.length} kebutuhan saprodi dari disk (${files.needs})`);
     }
-    const affData = readJsonSafe<unknown>(AFFILIATE_FILE, [], "affiliate_db.json");
+    const affData = readJsonSafe<unknown>(files.affiliate, [], "affiliate_db.json");
     if (Array.isArray(affData) && affData.length > 0) {
       affiliateDb = affData as AffiliateSale[];
-      console.log(`[Storage] Berhasil memuat ${affiliateDb.length} penjualan afiliasi dari disk (${AFFILIATE_FILE})`);
+      console.log(`[Storage] Berhasil memuat ${affiliateDb.length} penjualan afiliasi dari disk (${files.affiliate})`);
     }
 
-    const kmdData = readJsonSafe<unknown>(KOMODITAS_FILE, [], "komoditas_db.json");
+    const kmdData = readJsonSafe<unknown>(files.komoditas, [], "komoditas_db.json");
     if (Array.isArray(kmdData) && kmdData.length > 0) {
       komoditasDb = kmdData as FarmerCommodity[];
-      console.log(`[Storage] Berhasil memuat ${komoditasDb.length} komoditas dari disk (${KOMODITAS_FILE})`);
+      console.log(`[Storage] Berhasil memuat ${komoditasDb.length} komoditas dari disk (${files.komoditas})`);
     }
     // F2: migrasi sekali-jalan — tiap petani tanpa baris KMD dapat 1 baris AKTIF
     // dari field legacy-nya. Idempoten (petani berbaris dilewati).
@@ -428,33 +409,7 @@ function initPersistence() {
   }
 }
 
-function writeJsonAtomic(file: string, data: unknown, label: string) {
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    const tmp = `${file}.tmp`;
-    // F1-durability: fsync isi + direktori agar rename tahan crash/restart.
-    // (GCS Fuse boleh mengabaikan fsync; di POSIX lokal ini jaminan nyata.)
-    // Catatan: semua baca/tulis di sini sinkron, jadi dalam SATU instance
-    // tak ada interleaving event-loop — mutex tak menambah apa pun.
-    // Multi-instance tetap dilarang (max-instances=1) sampai migrasi Firestore.
-    const fd = fs.openSync(tmp, "w");
-    try {
-      fs.writeFileSync(fd, JSON.stringify(data, null, 2), "utf-8");
-      try { fs.fsyncSync(fd); } catch {}
-    } finally {
-      fs.closeSync(fd);
-    }
-    fs.renameSync(tmp, file);
-    try {
-      const dfd = fs.openSync(path.dirname(file), "r");
-      try { fs.fsyncSync(dfd); } catch {} finally { try { fs.closeSync(dfd); } catch {} }
-    } catch {}
-  } catch (err) {
-    console.error(`[Storage] Gagal menyimpan ${label}:`, err);
-  }
-}
+// F3: writeJsonAtomic pindah ke lib/persist/save.ts
 
 // ---- Training store: simpan dulu (JSONL append-only lokal, bukan Sheets) ----
 // Satu berkas per hari: data/training/events-YYYY-MM-DD.jsonl (gitignored).
@@ -465,93 +420,11 @@ function writeJsonAtomic(file: string, data: unknown, label: string) {
 const { TRAINING_DIR, trainingLog, trainingSaveMedia } = createTraining({ dataDir: DATA_DIR });
 
 // nextId: single source di ./lib/next-id (ada self-check).
-function saveFarmersToDisk() {
-  writeJsonAtomic(FARMERS_FILE, farmersDb, "farmers_db.json");
-  try { mirrorCollection("farmers", farmersDb as any, rowId).catch(() => {}); } catch {}
-}
+// F3: saveFarmers..saveFeedback pindah ke lib/persist/save.ts
 
-function saveAdminsToDisk() {
-  writeJsonAtomic(ADMINS_FILE, adminsDb, "admins_db.json");
-  try { mirrorCollection("admins", adminsDb as any, rowId).catch(() => {}); } catch {}
-}
+// F3: logFeedback pindah ke lib/persist/save.ts
 
-function saveSuppliersToDisk() {
-  writeJsonAtomic(SUPPLIERS_FILE, suppliersDb, "suppliers_db.json");
-  try { mirrorCollection("suppliers", suppliersDb as any, rowId).catch(() => {}); } catch {}
-}
-
-function saveCashToDisk() {
-  writeJsonAtomic(CASH_FILE, cashDb, "cash_db.json");
-  try { mirrorCollection("cash", cashDb as any, rowId).catch(() => {}); } catch {}
-}
-
-function saveStockToDisk() {
-  writeJsonAtomic(STOCK_FILE, stockDb, "stock_db.json");
-  try { mirrorCollection("stock", stockDb as any, rowId).catch(() => {}); } catch {}
-}
-
-function saveHppToDisk() {
-  writeJsonAtomic(HPP_FILE, hppDb, "hpp_db.json");
-  try { mirrorCollection("hpp", hppDb as any, rowId).catch(() => {}); } catch {}
-}
-
-function saveUsersToDisk() {
-  writeJsonAtomic(USERS_FILE, usersDb, "users_db.json");
-}
-
-function saveKomoditasToDisk() {
-  writeJsonAtomic(KOMODITAS_FILE, komoditasDb, "komoditas_db.json");
-  try { mirrorCollection("komoditas", komoditasDb as any, rowId).catch(() => {}); } catch {}
-}
-
-function saveOffersToDisk() {
-  writeJsonAtomic(OFFERS_FILE, offersDb, "offers_db.json");
-  try { mirrorCollection("offers", offersDb as any, rowId).catch(() => {}); } catch {}
-}
-
-function saveFeedbackToDisk() {
-  writeJsonAtomic(FEEDBACK_FILE, feedbackDb, "feedback_db.json");
-  try { mirrorCollection("feedback", feedbackDb as any, rowId).catch(() => {}); } catch {};
-  // CSV audit append-only (selalu tulis-ulang ringan: skala kecil).
-  try {
-    const q = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const lines = ["id,tanggal,nama,phone,kategori,pesan,konteks,status,waktuCatat",
-      ...feedbackDb.map((f) => [f.id, f.tanggal, f.nama, f.phone, f.kategori, f.pesan, f.konteks, f.status, f.waktuCatat].map(q).join(","))];
-    fs.writeFileSync(FEEDBACK_CSV, lines.join("\n") + "\n");
-  } catch (err) { console.error("[Storage] Gagal tulis feedback_db.csv:", (err as any)?.message || err); }
-}
-
-// F7: catat saran/komplain/ketidaktahuan -> JSON + event (cermin Sheets otomatis).
-function logFeedback(phone: string, kategori: FeedbackKategori, pesan: string, konteks?: string): FeedbackRecord {
-  const now = new Date().toISOString();
-  const me = normalizePhone(phone);
-  const fr = farmersDb.find((f) => normalizePhone(f.noHp) === me);
-  const rec: FeedbackRecord = {
-    id: nextId("FDB", feedbackDb.map((f) => f.id)),
-    tanggal: now.substring(0, 10),
-    phone: String(phone || ""),
-    nama: fr?.nama || undefined,
-    kategori,
-    pesan: sanitizeText(pesan, 500) || "(kosong)",
-    konteks: konteks ? sanitizeText(konteks, 300) : undefined,
-    status: "BARU",
-    waktuCatat: now,
-  };
-  feedbackDb.unshift(rec);
-  saveFeedbackToDisk();
-  bumpDataVersion();
-  emitCanonicalEvent({
-    source: "wa-chat", entity: "feedback", entityId: rec.id,
-    action: "create", actor: phone,
-    payload: { kategori, status: "BARU" },
-  });
-  return rec;
-}
-
-function saveDocumentsToDisk() {
-  writeJsonAtomic(DOCUMENTS_FILE, documentsDb, "documents_db.json");
-  try { mirrorCollection("documents", documentsDb as any, rowId).catch(() => {}); } catch {}
-}
+// F3: saveDocumentsToDisk pindah ke lib/persist/save.ts
 
 // F3: parse/extract/log dokumen pindah ke lib/media/docs.ts
 const logDocument = createDocLogger({
@@ -562,43 +435,7 @@ const logDocument = createDocLogger({
   emitCanonicalEvent,
 });
 
-function saveProductsToDisk() {
-  writeJsonAtomic(PRODUCTS_FILE, productsDb, "products_db.json");
-  try { mirrorCollection("products", productsDb as any, rowId).catch(() => {}); } catch {}
-}
-
-function saveAffiliateToDisk() {
-  writeJsonAtomic(AFFILIATE_FILE, affiliateDb, "affiliate_db.json");
-  try { mirrorCollection("affiliate", affiliateDb as any, rowId).catch(() => {}); } catch {}
-}
-
-function saveFruitToDisk() {
-  writeJsonAtomic(FRUIT_FILE, fruitPricesDb, "fruit_db.json");
-  try { mirrorCollection("fruit", fruitPricesDb as any, rowId).catch(() => {}); } catch {}
-}
-
-function nextFruitId(): string {
-  let n = 0;
-  for (const r of fruitPricesDb) {
-    const m = /^BUH-(\d+)$/.exec(r.id || "");
-    if (m) n = Math.max(n, Number(m[1]));
-  }
-  return `BUH-${String(n + 1).padStart(3, "0")}`;
-}
-
-function saveNeedsToDisk() {
-  writeJsonAtomic(NEEDS_FILE, needsDb, "needs_db.json");
-  try { mirrorCollection("needs", needsDb as any, rowId).catch(() => {}); } catch {}
-}
-
-function nextNeedId(): string {
-  let n = 0;
-  for (const r of needsDb) {
-    const m = /^NDB-(\d+)$/.exec(r.id || "");
-    if (m) n = Math.max(n, Number(m[1]));
-  }
-  return `NDB-${String(n + 1).padStart(3, "0")}`;
-}
+// F3: saveProducts/Affiliate/Fruit/Needs+nextId pindah ke lib/persist/save.ts
 
 // Harga buah: live InfoPangan DKI Jakarta (API publik, cache 30 mnt) digabung
 // baris input admin. Buah live = Semangka + Jeruk Medan (commodity 24/25).
@@ -1519,29 +1356,7 @@ const { getNineRouterConfig, checkNineRouterHealth, callNineRouterChat, getNimCo
 // 3. Gunakan Kembali Hasil: Smart Query Cache & Report Reuse
 // ==========================================
 
-interface AICacheEntry {
-  reply: string;
-  quickReplies?: string[];
-  extracted?: any;
-  isAdminAction?: boolean;
-  timestamp: number;
-  dataVersion: number;
-  provider: "cache";
-}
-
-const aiResponseCache = new Map<string, AICacheEntry>();
-let currentDataVersion = 1;
-let totalTokensSavedEstimate = 0;
-let totalCacheHits = 0;
-
-// Mutu cache: jangan simpan balasan stub/terpotong (pendek atau berakhir
-// ":" / "…" / "...") agar racun tak disajikan berulang (kasus 26a, 31 Okt 2026).
-// F3: isCacheWorthyReply pindah ke lib/chat/intent.ts
-function bumpDataVersion() {
-  currentDataVersion++;
-  // ponytail: clear ganti LRU saat cache besar.
-  if (aiResponseCache.size > 200) for (const k of aiResponseCache.keys()) { aiResponseCache.delete(k); if (aiResponseCache.size <= 150) break; }
-}
+// F3: AICacheEntry+state+bumpDataVersion pindah ke lib/ai/cache.ts
 
 // F3: getNormalizedCacheKey/isQuerySafeToCache pindah ke lib/chat/intent.ts
 
@@ -1772,42 +1587,7 @@ function rateLimit(max: number, windowMs: number) {
 // F3: sanitizeText/escHtml/escAttr pindah ke lib/util.ts
 // ---------- Canonical event log (sumber data training; PII termasking) ----------
 let eventsDb: any[] = [];
-function emitCanonicalEvent(e: {
-  source: string; entity: string; entityId: string; action: string;
-  actor?: unknown; payload: Record<string, unknown>;
-}) {
-  try {
-    const payload: Record<string, unknown> = { ...(e.payload || {}) };
-    for (const k of ["noHp", "kontak", "senderPhone", "dicatatOleh", "generatedBy", "actor"]) {
-      if (typeof payload[k] === "string" && payload[k]) payload[k] = maskPhone(payload[k]);
-    }
-    const evt = {
-      eventId: `EVT-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${Date.now().toString(36)}`,
-      ts: new Date().toISOString(),
-      source: e.source, entity: e.entity, entityId: e.entityId,
-      action: e.action,
-      actor: typeof e.actor === "string" && e.actor ? maskPhone(e.actor) : "system",
-      payload, schemaV: 1,
-    };
-    eventsDb.unshift(evt);
-    if (eventsDb.length > 5000) eventsDb.length = 5000;
-    writeJsonAtomic(`${DATA_DIR}/events_db.json`, eventsDb, "events_db.json");
-    try { mirrorDoc("events", evt.eventId, evt as any).catch(() => {}); } catch {}
-    // Cermin Sheets write-behind: antrean <1ms, worker background yang mengirim.
-    const sk = { farmer: "farmer", supplier: "supplier", cash: "cash", stock: "stock", commodity: "commodity", feedback: "feedback" }[(e.entity || "").toLowerCase()];
-    if (sk) enqueueSheetSync(sk as "farmer" | "supplier" | "cash" | "stock" | "commodity", e.entityId);
-  } catch (err) {
-    console.error("[Events] gagal menulis event kanonis:", err);
-  }
-}
-function loadEventsDb(): void {
-  try {
-    const loaded = readJsonSafe<unknown>(`${DATA_DIR}/events_db.json`, [], "events_db.json");
-    if (Array.isArray(loaded)) eventsDb = loaded as any[];
-  } catch (err) {
-    console.error("[Events] gagal memuat event kanonis:", err);
-  }
-}
+// F3: emitCanonicalEvent+loadEventsDb pindah ke lib/persist/save.ts
 // F3: cleanHost pindah ke lib/media/kartu.ts
 // F3: ADD_WORDS/isAddRegex/needsReasoningMsg/isDeterministicFarmerData/scrubUnmentionedEstimates/ERP_RE/detectErpIntent pindah ke lib/chat/intent.ts
 
@@ -2424,8 +2204,8 @@ export function createServerApp() {
     transcribeAudioBuffer,
     getRec: () => ({ latest: latestRecommendation, hash: latestRecommendationDataHash, at: lastRecommendationGeneratedAt }),
     setRec: (latest, hash) => { latestRecommendation = latest; latestRecommendationDataHash = hash; lastRecommendationGeneratedAt = Date.now(); },
-    bumpCacheHit: (tokens) => { totalCacheHits++; totalTokensSavedEstimate += tokens; },
-    getMetrics: () => ({ hits: totalCacheHits, saved: totalTokensSavedEstimate, cacheSize: aiResponseCache.size, dataVersion: currentDataVersion }),
+    bumpCacheHit,
+    getMetrics,
   });
 
   // F3: gerbang otorisasi pindah ke lib/authz.ts; CRUD admin ke lib/routes/admins.ts
@@ -3587,9 +3367,9 @@ export function createServerApp() {
     getFeedback: () => feedbackDb,
     getAffiliate: () => affiliateDb,
     getProducts: () => productsDb,
-    aiCache: aiResponseCache,
-    getDataVersion: () => currentDataVersion,
-    bumpCacheHit: (tokens) => { totalCacheHits++; totalTokensSavedEstimate += tokens; },
+    aiCache,
+    getDataVersion,
+    bumpCacheHit,
     ACK_AFTER_MS,
     ACK_BG_CAP_MS,
     TRAINING_DIR,
