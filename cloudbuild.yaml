@@ -38,9 +38,8 @@ steps:
       - --cpu=1
       - --memory=1Gi
       - --min-instances=${_MIN_INSTANCES}
-      # Cutover: tetap 1 instance saat deploy dual-write pertama.
-      # Naikkan ke 2 setelah verifikasi dual (lihat runbook langkah 9).
-      - --max-instances=1
+      # Pasca-cutover terverifikasi (dual IDENTIK + sesi 12/12): 2 instance.
+      - --max-instances=2
       - --add-volume=name=haitani-data,type=cloud-storage,bucket=${_DATA_BUCKET}
       - --add-volume-mount=volume=haitani-data,mount-path=/mnt/data
       # ^;^ = pemisah custom: nilai CORS_ORIGINS mengandung koma.
