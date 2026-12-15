@@ -4,13 +4,13 @@ import type { AdminUser, FarmerRecord } from "../../src/types";
 import { nextId } from "../next-id";
 import { nextSheetRow } from "../sheet-row";
 import { requireSession } from "../session";
+import { checkFarmerCompleteness } from "../chat/format";
 
 export interface FarmersDeps {
   getFarmers: () => FarmerRecord[];
   setFarmers: (rows: FarmerRecord[]) => void;
   saveFarmers: () => void;
   bumpDataVersion: () => void;
-  checkFarmerCompleteness: (record: Partial<FarmerRecord>) => { isComplete: boolean; missingFields: string[] };
   emitCanonicalEvent: (e: {
     source: string; entity: string; entityId: string; action: string;
     actor?: unknown; payload: Record<string, unknown>;
@@ -31,7 +31,7 @@ export function registerFarmersRoutes(app: any, deps: FarmersDeps): void {
     if (!gateF.ok) {
       return res.status(403).json({ error: gateF.error });
     }
-    const check = deps.checkFarmerCompleteness(data);
+    const check = checkFarmerCompleteness(data);
     if (!check.isComplete) {
       return res.status(400).json({
         error: "Data petani belum lengkap. Harap lengkapi seluruh informasi pokok sebelum menyimpan ke database.",

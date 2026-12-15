@@ -58,7 +58,23 @@ import {
   isIndonesiaCoords, parseQtyKg, parseRpPerKg, fmtRp, fmtKg, komMatch,
   maskPhone, parseRupiah, parseQtySatuan, parseKg, matchNameInText,
   parseIdNumber, isValidIsoDate, isValidMusim, cashSaldo,
+  hashPhone, clipText, sanitizeText, escHtml, escAttr, stripCodeFences,
+  extractAckReplyText,
 } from "./lib/util";
+import {
+  ADD_WORDS, PILOT_MARKETS, ERP_CASH_RE, ERP_STOCK_RE, ERP_HPP_RE,
+  ERP_QTY_UNIT_RE, isSupplierIntent, isCacheWorthyReply, getNormalizedCacheKey,
+  isQuerySafeToCache, isRegistrationQuery, isListingQuery, isAnalyticsQuery,
+  isAddRegex, needsReasoningMsg, isDeterministicFarmerData,
+  scrubUnmentionedEstimates, detectPasar, detectErpIntent,
+} from "./lib/chat/intent";
+import {
+  checkFarmerCompleteness, checkSupplierCompleteness,
+  formatIncompleteFarmerPrompt, formatDuplicateAskPrompt,
+  formatSuccessFarmerRegistration, formatSuccessSupplierRegistration,
+  formatIncompleteSupplierPrompt, formatSuccessCash, formatSuccessStock,
+  formatSuccessHpp,
+} from "./lib/chat/format";
 import { initSession, readSessionAsync, sessionsHydrate, requireSession } from "./lib/session";
 import { registerAuthRoutes } from "./lib/routes/auth";
 import { registerFarmersRoutes } from "./lib/routes/farmers";
@@ -66,6 +82,7 @@ import { registerSuppliersRoutes } from "./lib/routes/suppliers";
 import { registerErpRoutes } from "./lib/routes/erp";
 import { registerOffersRoutes } from "./lib/routes/offers";
 import { registerNotificationsRoutes } from "./lib/routes/notifications";
+import { registerChatOpsRoutes } from "./lib/routes/chat-ops";
 import multer from "multer";
 
 dotenv.config();
@@ -465,31 +482,7 @@ function mantungTrendEmoji(t: string): string {
   return "➡️";
 }
 
-const PILOT_MARKETS: Array<{ keys: string[]; display: string }> = [
-  { keys: ["mantung", "pujon"], display: "Pasar Mantung" },
-  { keys: ["karangploso", "karang ploso"], display: "Pasar Karang Ploso" },
-  { keys: ["songgoriti"], display: "Pasar Songgoriti" },
-  { keys: ["gentengan"], display: "Pasar Gentengan" },
-  { keys: ["pesanggrahan"], display: "Pasar Pesanggrahan" },
-  { keys: ["dinoyo"], display: "Pasar Dinoyo" },
-  { keys: ["blimbing"], display: "Pasar Blimbing" },
-  { keys: ["tawangmangu"], display: "Pasar Tawangmangu" },
-  { keys: ["ororodowo", "oro-oro dowo", "oro oro dowo"], display: "Pasar Oro-oro Dowo" },
-  { keys: ["klojen"], display: "Pasar Klojen" },
-];
-
-function detectPasar(lower: string): string | null {
-  const m = lower.match(/(?:di\s+)?pasar\s+([a-z][a-z\s]{1,30}?)(?:\?|,|\.|$| dan | tapi | yang | untuk | berapa | harga | dong\b)/);
-  if (m && m[1]) {
-    const c = m[1].trim().replace(/\s+/g, " ");
-    if (c.length >= 3 && !/^(hari ini|sekarang|tersebut|itu|ini|tani)$/.test(c)) return c;
-  }
-  const flat = (lower || "").toLowerCase();
-  for (const pm of PILOT_MARKETS) {
-    if (pm.keys.some((k) => flat.includes(k))) return pm.display;
-  }
-  return null;
-}
+// F3: PILOT_MARKETS/detectPasar pindah ke lib/chat/intent.ts
 
 function normLok(s: string): string {
   return (s || "").toLowerCase().replace(/[^a-z]/g, "");
@@ -865,18 +858,7 @@ function writeJsonAtomic(file: string, data: unknown, label: string) {
 // Tak pernah melempar: kegagalan simpan hanya di-log agar bot tak terpengaruh.
 // Nonaktifkan darurat via env TRAINING_STORE_OFF=1.
 const TRAINING_DIR = path.join(DATA_DIR, "training");
-function hashPhone(p?: string): string {
-  if (!p) return "";
-  try {
-    return crypto.createHash("sha256").update(String(p)).digest("hex");
-  } catch {
-    return "";
-  }
-}
-function clipText(s: any, n = 8000): string {
-  const t = String(s ?? "");
-  return t.length > n ? t.slice(0, n) + "…" : t;
-}
+// F3: hashPhone/clipText pindah ke lib/util.ts
 function trainingLog(entry: Record<string, unknown>): void {
   try {
     if (process.env.TRAINING_STORE_OFF === "1") return;
@@ -2018,108 +2000,10 @@ function extractFarmerFromText(text: string, currentDraft: Partial<FarmerRecord>
   return { extracted: ext, hasMinimumData };
 }
 
-// Strict Data Completeness Validator: Requires Nama, Komoditas, Luas Lahan, and Lokasi
-function checkFarmerCompleteness(record: Partial<FarmerRecord>): {
-  isComplete: boolean;
-  missingFields: string[];
-  presentFields: string[];
-} {
-  const missing: string[] = [];
-  const present: string[] = [];
-
-  // 1. Nama Petani (must not be generic placeholders)
-  const hasValidName =
-    !!record.nama &&
-    record.nama.trim().length >= 2 &&
-    !["Pak", "Bu", "Bapak", "Ibu", "Petani", "Petani Terdaftar", "Mitra Tani", "Pak Petani", "Pak Mitra Tani"].includes(
-      record.nama.trim()
-    );
-  if (hasValidName) {
-    present.push(`Nama Petani: *${record.nama}*`);
-  } else {
-    missing.push("Nama Lengkap Petani");
-  }
-
-  // 2. Komoditas Tanaman
-  const hasValidCrop = !!record.komoditas && record.komoditas.trim().length >= 2;
-  if (hasValidCrop) {
-    present.push(`Komoditas: *${record.komoditas}*${record.varietas ? ` (${record.varietas})` : ""}`);
-  } else {
-    missing.push("Komoditas Tanaman (misal: Padi, Cabai, Jagung, Bawang)");
-  }
-
-  // 3. Luas Lahan
-  const hasValidArea = !!record.luasLahan && Number(record.luasLahan) > 0;
-  if (hasValidArea) {
-    present.push(`Luas Lahan: *${record.luasLahanFormatted || `${record.luasLahan} Ha`}*`);
-  } else {
-    missing.push("Luas Lahan (misal: 1.5 Ha atau 5.000 m²)");
-  }
-
-  // 4. Lokasi / Wilayah
-  const hasValidLocation =
-    (!!record.kabupaten && record.kabupaten.trim().length >= 3 && !record.kabupaten.includes("Sentra Tani")) ||
-    (!!record.alamat && record.alamat.trim().length >= 3 && !record.alamat.includes("Sentra Tani"));
-  if (hasValidLocation) {
-    const loc = [record.alamat, record.kabupaten].filter(Boolean).join(", ");
-    present.push(`Lokasi: *${loc}*`);
-  } else {
-    missing.push("Lokasi Wilayah (Desa atau Kabupaten)");
-  }
-
-  return {
-    isComplete: missing.length === 0,
-    missingFields: missing,
-    presentFields: present,
-  };
-}
+// F3: checkFarmerCompleteness pindah ke lib/chat/format.ts
 
 // Generate friendly conversational response asking the user to complete missing fields
-function formatIncompleteFarmerPrompt(
-  draft: Partial<FarmerRecord>,
-  recipientName?: string,
-  isAdmin: boolean = false
-): {
-  reply: string;
-  quickReplies: string[];
-  extracted: Partial<FarmerRecord>;
-  isComplete: boolean;
-} {
-  const check = checkFarmerCompleteness(draft);
-
-  const checklist = [
-    `• Nama Petani: ${draft.nama ? `✅ *${draft.nama}*` : "❌ _Belum diisi_"}`,
-    `• Komoditas: ${draft.komoditas ? `✅ *${draft.komoditas}*` : "❌ _Belum diisi_"}`,
-    `• Luas Lahan: ${draft.luasLahan && Number(draft.luasLahan) > 0 ? `✅ *${draft.luasLahanFormatted || `${draft.luasLahan} Ha`}*` : "❌ _Belum diisi_"}`,
-    `• Lokasi/Kabupaten: ${draft.kabupaten || draft.alamat ? `✅ *${draft.kabupaten || draft.alamat}*` : "❌ _Belum diisi_"}`,
-  ].join("\n");
-
-  // Gerbang-no-HP admin: daftar kosong bukan berarti lengkap — sebutkan No HP.
-  const missingList = check.missingFields.length > 0
-    ? check.missingFields.map((m, idx) => `${idx + 1}. *${m}*`).join("\n")
-    : (isAdmin ? `1. *No HP/WA petani* (wajib agar bisa disimpan)` : "");
-  const salutation = isAdmin && recipientName ? `Bpk/Ibu *${recipientName}*` : `Bapak/Ibu`;
-
-  const reply =
-    `📝 *Draf Data Petani Dicatat (Data Belum Lengkap)*\n\n` +
-    `Terima kasih ${salutation}. Data sementara telah kami simpan di draf percakapan, namun *belum dimasukkan ke database* karena data belum lengkap:\n\n` +
-    `${checklist}\n\n` +
-    `⚠️ *Data yang masih harus dilengkapi:*\n${missingList}\n\n` +
-    `💡 *Silakan ketik data kelanjutannya* (contoh: ketik nama, komoditas, luas lahan, atau kabupaten). Begitu seluruh data pokok di atas lengkap, sistem akan langsung memverifikasi dan menyimpannya ke database secara otomatis.`;
-
-  const quickReplies: string[] = [];
-  if (!draft.komoditas) quickReplies.push("Komoditas Cabai Rawit", "Komoditas Jagung Hibrida");
-  if (!draft.luasLahan || Number(draft.luasLahan) <= 0) quickReplies.push("Luas Lahan 1.5 Ha", "Luas Lahan 5.000 m²");
-  if (!draft.kabupaten && !draft.alamat) quickReplies.push("Lokasi di Kab. Subang", "Lokasi di Karawang");
-  if (!draft.nama) quickReplies.push("Nama Petani: Pak Suparman");
-
-  return {
-    reply,
-    quickReplies: quickReplies.slice(0, 4),
-    extracted: draft,
-    isComplete: false,
-  };
-}
+// F3: formatIncompleteFarmerPrompt pindah ke lib/chat/format.ts
 
 // D2 dedupe: cari existing by noHp ternormalisasi.
 // Kunci = draft.noHp; senderPhone hanya dipakai bila pendaftar BUKAN admin
@@ -2135,19 +2019,7 @@ function findDuplicateFarmerByPhone(
   if (normKey.length < 10) return undefined;
   return farmersDb.find((f) => normalizePhone(f.noHp) === normKey);
 }
-// Aturan user: nama sama + nomor beda = orang beda (simpan baru); nomor sama
-// = TANYA dulu (Ya/Tidak), jangan timpa diam-diam. Dipakai gerbang pra-simpan.
-function formatDuplicateAskPrompt(existing: FarmerRecord, draft: Partial<FarmerRecord>): string {
-  const fmt = (f: any) => `*${f.nama || "-"}* — ${f.komoditas || "-"}, ${f.luasLahanFormatted || (f.luasLahan ? `${f.luasLahan} Ha` : "-")}, ${f.kabupaten || f.alamat || "-"}`;
-  return (
-    `⚠️ *Nomor WA ini sudah terdaftar!*\n\n` +
-    `• Terdaftar: ${fmt(existing)} (${existing.id})\n` +
-    `• Data baru: ${fmt(draft)}\n\n` +
-    `Apakah ingin *MEMPERBARUI* data lama dengan data baru?\n` +
-    `Balas *Ya* untuk update, atau *Tidak* untuk membatalkan.\n` +
-    `_Bila ini orang berbeda, daftarkan dengan nomor HP/WA yang berbeda._`
-  );
-}
+// F3: formatDuplicateAskPrompt pindah ke lib/chat/format.ts
 // ---- ShareLoc WA (pesan location Meta Cloud API) ----
 // Format Meta: msg.type === "location", koordinat di msg.location.latitude /
 // msg.location.longitude (+ msg.location.name / .address opsional).
@@ -2622,43 +2494,7 @@ function pickNudgeTarget(farmerId: string): { kmd: FarmerCommodity; text: string
 // Format success confirmation text
 // Aturan jujur: field yang kosong ditampilkan apa adanya ("Belum diisi") —
 // TIDAK pernah diisi karangan. Estimasi panen ditanyakan susulan bila kosong.
-function formatSuccessFarmerRegistration(newRecord: FarmerRecord, activeAdmin?: AdminUser): string {
-  const varTxt = newRecord.varietas ? ` (${newRecord.varietas})` : "";
-  const locTxt = `${newRecord.alamat}${newRecord.kabupaten && newRecord.kabupaten !== "Belum diketahui" && newRecord.alamat !== newRecord.kabupaten ? ` (${newRecord.kabupaten})` : ""}`;
-  const tonTxt = Number(newRecord.estimasiHasilTon) > 0 ? ` (~*${newRecord.estimasiHasilTon} Ton*)` : "";
-  const panenTxt = `${newRecord.estimasiPanen || "Belum diisi"}${tonTxt}`;
-  const panenAsk = !newRecord.estimasiPanen
-    ? `\n💡 *Info panen belum ada:* boleh dilengkapi kapan saja — ketik mis. "panen Desember 2026" atau "hasil 8 ton".\n`
-    : "";
-  if (activeAdmin) {
-    return (
-      `✅ *Data Petani Lengkap & Berhasil Ditambahkan ke Database!*\n\n` +
-      `Bpk/Ibu *${activeAdmin.nama}*, seluruh data pokok telah lengkap dan telah tersimpan di database:\n\n` +
-      `• *ID Registrasi:* \`${newRecord.id}\`\n` +
-      `• *Nama Petani:* *${newRecord.nama}*\n` +
-      `• *Komoditas:* *${newRecord.komoditas}*${varTxt}\n` +
-      `• *Luas Lahan:* *${newRecord.luasLahanFormatted}*\n` +
-      `• *Lokasi:* ${locTxt}\n` +
-      `• *Estimasi Panen:* ${panenTxt}\n` +
-      panenAsk +
-      `• *Status Verifikasi:* 🟢 *${newRecord.statusVerifikasi}* (Otoritas ${activeAdmin.role})\n\n` +
-      `Data telah otomatis tersimpan dan dapat dilihat langsung di tab *Dashboard*.`
-    );
-  }
-  return (
-    `✅ *Data Petani Lengkap & Berhasil Ditambahkan ke Database!*\n\n` +
-    `Data pendaftaran lahan telah lengkap dan berhasil disimpan ke database resmi:\n\n` +
-    `• *ID Registrasi:* \`${newRecord.id}\`\n` +
-    `• *Nama Petani:* *${newRecord.nama}*\n` +
-    `• *Komoditas:* *${newRecord.komoditas}*${varTxt}\n` +
-    `• *Luas Lahan:* *${newRecord.luasLahanFormatted}*\n` +
-    `• *Lokasi:* ${locTxt}\n` +
-    `• *Estimasi Panen:* ${panenTxt}\n` +
-    panenAsk +
-    `• *Status Verifikasi:* 🟢 *${newRecord.statusVerifikasi}*\n\n` +
-    `Data sudah dapat dilihat di tab Dashboard.`
-  );
-}
+// F3: formatSuccessFarmerRegistration pindah ke lib/chat/format.ts
 
 // Coordinate resolver based on kabupaten name or general location
 function resolveCoordinates(locationStr?: string): { lat: number; lng: number } {
@@ -2690,32 +2526,7 @@ function resolveCoordinates(locationStr?: string): { lat: number; lng: number } 
   };
 }
 
-function isSupplierIntent(text: string): boolean {
-  // P1-5/P1-6: tanya harga/rekomendasi & kalimat demand BUKAN pendaftaran.
-  if (/harga|berapa|mana (yang|yg) bagus|apakah|bagaimana|gimana|rekomendasi|bagus\?|murah\?|dimana|di mana|\b(butuh|cari|carikan|beli|membeli|perlu|butuhin|nyari|order|pesan)\b/.test((text || "").toLowerCase())) return false;
-  const lower = (text || "").toLowerCase();
-  return (
-    lower.includes("toko pupuk") || // P1-7: alias sejajar "kios pupuk".
-    lower.includes("supplier") ||
-    lower.includes("suplier") ||
-    lower.includes("kios pupuk") ||
-    lower.includes("toko saprodi") ||
-    lower.includes("kios tani") ||
-    lower.includes("toko tani") ||
-    lower.includes("toko pertanian") ||
-    lower.includes("agen pupuk") ||
-    lower.includes("distributor benih") ||
-    lower.includes("penyedia alsintan") ||
-    lower.includes("offtaker") ||
-    lower.includes("pengepul") ||
-    lower.includes("tengkulak") ||
-    lower.includes("pemasok") ||
-    lower.includes("koperasi tani") ||
-    lower.includes("penggilingan beras") ||
-    lower.includes("toko benih") ||
-    lower.includes("kios resmi")
-  );
-}
+// F3: isSupplierIntent pindah ke lib/chat/intent.ts
 
 function extractSupplierFromText(
   text: string,
@@ -2789,47 +2600,7 @@ function extractSupplierFromText(
   return { extracted: ext, hasMinimumData };
 }
 
-function checkSupplierCompleteness(record: Partial<SupplierRecord>): {
-  isComplete: boolean;
-  missingFields: string[];
-  presentFields: string[];
-} {
-  const missing: string[] = [];
-  const present: string[] = [];
-
-  const hasValidName =
-    !!record.nama &&
-    record.nama.trim().length >= 3 &&
-    !["Supplier", "Toko", "Kios", "Mitra", "Toko Pertanian"].includes(record.nama.trim());
-  if (hasValidName) {
-    present.push(`Nama Toko/Kios: *${record.nama}*`);
-  } else {
-    missing.push("Nama Toko/Kios/Supplier");
-  }
-
-  const hasValidCategory = !!record.kategori && record.kategori.trim().length >= 3;
-  if (hasValidCategory) {
-    present.push(`Kategori Usaha: *${record.kategori}*`);
-  } else {
-    missing.push("Kategori Usaha (Pupuk & Saprodi / Bibit & Benih / Alsintan / Offtaker / Koperasi)");
-  }
-
-  const hasValidLocation =
-    (!!record.kabupaten && record.kabupaten.trim().length >= 3) ||
-    (!!record.alamat && record.alamat.trim().length >= 3);
-  if (hasValidLocation) {
-    const loc = [record.alamat, record.kabupaten].filter(Boolean).join(", ");
-    present.push(`Lokasi: *${loc}*`);
-  } else {
-    missing.push("Lokasi / Wilayah (Kabupaten atau Alamat Toko)");
-  }
-
-  return {
-    isComplete: missing.length === 0,
-    missingFields: missing,
-    presentFields: present,
-  };
-}
+// F3: checkSupplierCompleteness pindah ke lib/chat/format.ts
 
 function saveSupplierRecord(
   draft: Partial<SupplierRecord>,
@@ -2885,72 +2656,7 @@ function saveSupplierRecord(
   return newRecord;
 }
 
-function formatSuccessSupplierRegistration(record: SupplierRecord, activeAdmin?: AdminUser): string {
-  const adminBadge = activeAdmin
-    ? `\n👮 *Diverifikasi oleh:* ${activeAdmin.nama} (${activeAdmin.role} - ${activeAdmin.instansi})`
-    : "";
-
-  return (
-    `✅ *Data Supplier Produk Pertanian Berhasil Ditambahkan ke Google Sheets!*\n\n` +
-    `Data mitra penyedia sarana produksi / offtaker telah berhasil dicatat dan disinkronkan ke Lembar Database Supplier:\n\n` +
-    `• *ID Mitra:* \`${record.id}\`\n` +
-    `• *Nama Toko/Kios:* *${record.nama}*\n` +
-    `• *Kategori Usaha:* *${record.kategori}*\n` +
-    `• *Kontak WhatsApp:* ${record.kontak}\n` +
-    `• *Wilayah:* ${record.alamat}, ${record.kabupaten}\n` +
-    `• *Produk Unggulan:* ${record.produkUnggulan.join(", ")}\n` +
-    `• *Status Kemitraan:* 🟢 *${record.statusKemitraan}*\n` +
-    `• *Baris Google Sheets:* Baris #${record.googleSheetRow || "Baru"}\n` +
-    `• *Koordinat Peta:* (${record.latitude.toFixed(4)}, ${record.longitude.toFixed(4)})\n` +
-    adminBadge +
-    `\n\n📌 *Data mitra ini kini otomatis muncul di Google Maps Platform* dan dapat dihubungkan langsung dengan petani binaan terdekat.`
-  );
-}
-
-function formatIncompleteSupplierPrompt(
-  draft: Partial<SupplierRecord>,
-  recipientName?: string,
-  isAdmin: boolean = false
-): {
-  reply: string;
-  quickReplies: string[];
-  extractedSupplier: Partial<SupplierRecord>;
-  isComplete: boolean;
-} {
-  const check = checkSupplierCompleteness(draft);
-
-  const checklist = [
-    `• Nama Toko/Kios: ${draft.nama ? `✅ *${draft.nama}*` : "❌ _Belum diisi_"}`,
-    `• Kategori Usaha: ${draft.kategori ? `✅ *${draft.kategori}*` : "❌ _Belum diisi_"}`,
-    `• Kontak / WA: ${draft.kontak ? `✅ *${draft.kontak}*` : "❌ _Belum diisi_"}`,
-    `• Wilayah / Lokasi: ${draft.kabupaten || draft.alamat ? `✅ *${draft.kabupaten || draft.alamat}*` : "❌ _Belum diisi_"}`,
-    `• Produk Unggulan: ${draft.produkUnggulan && draft.produkUnggulan.length > 0 ? `✅ *${draft.produkUnggulan.join(", ")}*` : "⚪ _Opsional_"}`,
-  ].join("\n");
-
-  const missingList = check.missingFields.map((m, idx) => `${idx + 1}. *${m}*`).join("\n");
-  const salutation = isAdmin && recipientName ? `Bpk/Ibu *${recipientName}*` : `Bapak/Ibu`;
-
-  const reply =
-    `📝 *Draf Data Supplier Pertanian Dicatat (Belum Lengkap)*\n\n` +
-    `Terima kasih ${salutation}. Data sementara mitra supplier telah tersimpan di draf percakapan, namun *belum dimasukkan ke Google Sheets* karena data pokok belum lengkap:\n\n` +
-    `${checklist}\n\n` +
-    `⚠️ *Data yang masih harus dilengkapi:*\n${missingList}\n\n` +
-    `💡 *Silakan ketik data kelanjutannya* (misal: sebutkan nama toko, kategori pupuk/bibit/alsintan, atau kabupaten lokasinya).`;
-
-  const quickReplies = [
-    "Kategori: Pupuk & Saprodi",
-    "Kategori: Bibit & Benih",
-    "Kategori: Buyer & Offtaker",
-    "Lokasi: Subang",
-  ];
-
-  return {
-    reply,
-    quickReplies,
-    extractedSupplier: draft,
-    isComplete: false,
-  };
-}
+// F3: formatSuccessSupplierRegistration/formatIncompleteSupplierPrompt pindah ke lib/chat/format.ts
 
 // Smart Dynamic Fallback Generator for Admin queries if AI is busy/offline
 function generateSmartAdminFallback(
@@ -3252,43 +2958,20 @@ let totalCacheHits = 0;
 
 // Mutu cache: jangan simpan balasan stub/terpotong (pendek atau berakhir
 // ":" / "…" / "...") agar racun tak disajikan berulang (kasus 26a, 31 Okt 2026).
-function isCacheWorthyReply(reply: unknown): boolean {
-  const t = String(reply || "").trim();
-  if (t.length < 40) return false;
-  return !/[:…]\s*$/.test(t) && !/\.\.\.\s*$/.test(t);
-}
+// F3: isCacheWorthyReply pindah ke lib/chat/intent.ts
 function bumpDataVersion() {
   currentDataVersion++;
   // ponytail: clear ganti LRU saat cache besar.
   if (aiResponseCache.size > 200) for (const k of aiResponseCache.keys()) { aiResponseCache.delete(k); if (aiResponseCache.size <= 150) break; }
 }
 
-function getNormalizedCacheKey(role: string, message: string): string {
-  const clean = (message || "")
-    .toLowerCase()
-    .replace(/[^\w\s]/gi, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  return `${role}::${clean}`;
-}
-
-function isQuerySafeToCache(message: string): boolean {
-  const lower = (message || "").toLowerCase();
-  // DO NOT cache user registration mutations or phone numbers
-  const mutationKeywords = [
-    "tambah", "daftarkan", "daftar", "input", "masukkan", "catat", "simpan",
-    "nama saya", "lahan saya", "panen saya", "desa ", "kecamatan ", "08", "+62"
-  ];
-  return !mutationKeywords.some((k) => lower.includes(k));
-}
+// F3: getNormalizedCacheKey/isQuerySafeToCache pindah ke lib/chat/intent.ts
 
 // LLM kadang membungkus ganda ("reply": "{...}") atau terpotong di tengah JSON.
 // Kembalikan teks balasan bersih; input non-JSON dikembalikan apa adanya.
 // Kupas pagar kode markdown (```json ... ```) dari keluaran LLM agar parser
 // JSON + unwrapNestedReply (termasuk JSON terpotong) bisa bekerja.
-function stripCodeFences(t: string): string {
-  return String(t || "").replace(/^```[a-zA-Z]*\s*\n?/, "").replace(/```\s*$/, "").trim();
-}
+// F3: stripCodeFences pindah ke lib/util.ts
 function unwrapNestedReply(text: string): string {
   const t = String(text || "");
   const s = t.trim();
@@ -3616,27 +3299,7 @@ async function generateMediaWithFallback(ai: any, contents: any): Promise<string
   throw lastErr || new Error("All Gemini media models failed");
 }
 
-// Predikat intent bersama (satu-satunya sumber kebenaran; dipakai router + cabang).
-function isRegistrationQuery(lower: string): boolean {
-  return /daft[a-z]*|tambah(kan)?|input|masukkan|catat|simpan/.test(lower || "");
-}
-function isListingQuery(lower: string): boolean {
-  return /semua|seluruh|\blist\b|tampilkan|lihat|yang belum|rekap|total|berapa|ringkas|analisis|laporan|agregat/.test(lower || "");
-}
-function isAnalyticsQuery(lower: string): boolean {
-  const t = lower || "";
-  // P-rekap: "rekap" polos = minta ringkasan (semua pemanggil sudah gate admin).
-  if (/^\s*(rekap|ringkas|ringkasan|laporan|report)\s*[!.\s]*$/.test(t)) return true;
-  return (
-    t.includes("berapa") || t.includes("total") || t.includes("rekap") ||
-    t.includes("daftar") || t.includes("analisis") || t.includes("laporan") ||
-    t.includes("agregat") || t.includes("ringkasan")
-  ) && (
-    t.includes("luas") || t.includes("panen") || t.includes("ton") ||
-    t.includes("hektar") || t.includes("petani") || t.includes("lahan") ||
-    t.includes("komoditas") || t.includes("verifikasi")
-  );
-}
+// F3: isRegistration/Listing/AnalyticsQuery pindah ke lib/chat/intent.ts
 
 // Draf WA sisi server: forwarder stateless (tak kirim draf antar-pesan), sehingga
 // pendaftaran multi-pesan via WA tak pernah lengkap tanpa ini. TTL 30 mnt, maks
@@ -3738,16 +3401,7 @@ function rateLimit(max: number, windowMs: number) {
   };
 }
 
-function sanitizeText(s: unknown, maxLen = 2000): string {
-  if (typeof s !== "string") return "";
-  return s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "").slice(0, maxLen).trim();
-}
-function escHtml(s: unknown): string {
-  return String(s ?? "").replace(/[&<>"']/g, (c) => (({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }) as any)[c]);
-}
-function escAttr(s: unknown): string {
-  return escHtml(s).replace(/[\r\n]+/g, " ");
-}
+// F3: sanitizeText/escHtml/escAttr pindah ke lib/util.ts
 // ---------- Canonical event log (sumber data training; PII termasking) ----------
 let eventsDb: any[] = [];
 function emitCanonicalEvent(e: {
@@ -3790,79 +3444,7 @@ function cleanHost(h: unknown, fb = "localhost:3000"): string {
   const s = String(h || fb).slice(0, 80);
   return /^[\w.\-:]+$/.test(s) ? s : fb;
 }
-const ADD_WORDS = ["tambah", "daftarkan", "daftar", "input", "masukkan", "catat", "simpan"];
-function isAddRegex(lower: string): boolean {
-  const l = lower || "";
-  // Frasa pasif/tanya BUKAN aksi daftar: "terdaftar?", "pendaftaran", "daftar sebagai apa".
-  // ("mendaftarkan" tetap aksi: tidak mengandung penanda pasif.)
-  // P0-2: "daftar harga" milik cabang harga, bukan aksi daftar.
-  if (/terdaftar|pendaftaran|daftar sebagai|daftar harga/.test(l)) return false;
-  for (const w of ADD_WORDS) if (l.includes(w)) return true;
-  return false;
-}
-// Pertanyaan/permintaan yang butuh penalaran atau penjelasan (bukan aksi data
-// murni): ditempuh LLM, bukan templat deterministik. Dipakai bersama bypass,
-// guard templat-draf admin+petani, dan guard fallback.
-// Catatan: "simpan" SENGAJA tidak ada di sini (itu aksi tulis data).
-function needsReasoningMsg(message: string): boolean {
-  const lower = String(message || "").toLowerCase();
-  if (lower.includes("?")) return true;
-  return /analisis|rekomendasi|prediksi|kenapa|mengapa|bagaimana|\bkapan\b|apakah|jelaskan|bandingkan|\bapa\b|siapa|dimana|di mana|manfaat|benefit|keuntungan|kegunaan|tentang|program|tolong|bantu/.test(lower);
-}
-// Data/pendaftaran petani murni lebih cepat + tepat via jalur deterministik
-// (<100ms) daripada LLM (~2-9 dtk). Pesan yang butuh penalaran (analisis,
-// rekomendasi, tanya) tetap ke LLM; ekstraksi data ditempel terpisah.
-function isDeterministicFarmerData(message: string, regHasMin: boolean): boolean {
-  const lower = String(message || "").toLowerCase();
-  return (isAddRegex(lower) || regHasMin) && !needsReasoningMsg(message);
-}
-// Anti-karangan estimasi (aturan user): nilai estimasiPanen/estimasiHasilTon
-// dari LLM hanya dipakai bila ada buktinya di teks user (nama bulan/tahun
-// untuk panen; angka+satuan untuk tonase). Draf yang sudah ada tak tersentuh.
-function scrubUnmentionedEstimates(parsedExt: any, evidenceText: string): any {
-  const ext = { ...(parsedExt || {}) };
-  const lower = String(evidenceText || "").toLowerCase();
-  const hasMonth = /januari|februari|maret|april|mei|juni|juli|agustus|september|oktober|november|desember|20\d\d|bulan\s+(depan|ini)|minggu\s+depan|tahun\s+depan/.test(lower);
-  if (ext.estimasiPanen && !hasMonth) delete ext.estimasiPanen;
-  const hasTon = /\d+(?:[.,]\d+)?\s*(?:ton|kuintal|kwintal|kg)\b/.test(lower);
-  if (ext.estimasiHasilTon !== undefined && ext.estimasiHasilTon !== null && !hasTon) delete ext.estimasiHasilTon;
-  // Lokasi/nama dari LLM wajib berjejak di teks (per token signifikan); jika
-  // tidak, buang (anti-confabulation "Subang"). Komoditas/noHp dikecualikan
-  // karena kanonisasi ("cabe"->"Cabai…") & format nomor yang sah.
-  for (const k of ["kabupaten", "alamat", "nama"]) {
-    const v = String((ext as any)[k] || "").trim();
-    if (!v || v.toLowerCase() === "null") { delete (ext as any)[k]; continue; }
-    const toks = v.toLowerCase().split(/[^a-z]+/).filter((t) => t.length > 3);
-    if (toks.length > 0 && !toks.some((t) => lower.includes(t))) delete (ext as any)[k];
-  }
-  return ext;
-}
-
-// ---------- ERP Chat: deteksi intent (regex dulu, Laya saat miss) ----------
-const ERP_CASH_RE = /catat|biaya|pengeluaran|pemasukan|terjual|ongkos|\bbayar\b|\bkas\b|buku kas|modal tanam|jual gabah|panen laku|uang (masuk|keluar)|\brp\b|rupiah/;
-const ERP_STOCK_RE = /stok (masuk|keluar|habis)|sisa stok|tambah stok|kurang stok|stok opname|barang (masuk|keluar)(?! kota| ke | dikirim| ekspedisi)|sisa barang|persediaan/; // P1-11
-const ERP_HPP_RE = /\bhpp\b|biaya pokok|biaya per kilo|margin|untung per kilo|impas|\bbep\b|break even|modal per kilo/;
-const ERP_QTY_UNIT_RE = /([\d][\d.,]*)\s*(sak|kg|liter|botol|bungkus|pak|unit|karung|ton)\b/;
-function detectErpIntent(
-  lower: string,
-  decision: { intent: string; confidence: number } | null | undefined,
-): "cash" | "stock" | "hpp" | null {
-  const t = lower || "";
-  // HPP dicek dulu: "biaya per kilo" mengandung kata umum "biaya" milik kas
-  if (ERP_HPP_RE.test(t)) return "hpp";
-  // P1-9: stok menang atas kas — "catat stok urea masuk 5 sak" milik stok.
-  if (ERP_CASH_RE.test(t) && !ERP_STOCK_RE.test(t) && !(/\b(masuk|keluar)\b/.test(t) && ERP_QTY_UNIT_RE.test(t))) return "cash";
-  if (ERP_STOCK_RE.test(t)) return "stock";
-  // "urea keluar 5 sak": kata masuk/keluar + qty+satuan, tanpa kata "stok"
-  // (\bmasuk\b tidak match "masukkan" milik alur daftar lahan)
-  if (/\b(masuk|keluar)\b/.test(t) && ERP_QTY_UNIT_RE.test(t)) return "stock";
-  if (decision && (decision.confidence || 0) >= 0.5) {
-    if (decision.intent === "catat_kas") return "cash";
-    if (decision.intent === "catat_stok") return "stock";
-    if (decision.intent === "hitung_hpp") return "hpp";
-  }
-  return null;
-}
+// F3: ADD_WORDS/isAddRegex/needsReasoningMsg/isDeterministicFarmerData/scrubUnmentionedEstimates/ERP_RE/detectErpIntent pindah ke lib/chat/intent.ts
 
 // F3: parseRupiah/parseQtySatuan/parseKg/matchNameInText pindah ke lib/util.ts
 
@@ -4043,23 +3625,7 @@ function formatIncompleteErpPrompt(
   };
 }
 
-function formatSuccessCash(entry: CashTransaction, sum: { saldo: number }): string {
-  return (
-    `✅ *Kas tercatat (${entry.id}):*\n` +
-    `• ${entry.jenis} — ${entry.kategori}\n` +
-    `• Nominal: Rp ${entry.jumlahRp.toLocaleString("id-ID")}\n` +
-    (entry.komoditas ? `• Komoditas: ${entry.komoditas}\n` : "") +
-    `• Saldo kas petani: Rp ${sum.saldo.toLocaleString("id-ID")}`
-  );
-}
-
-function formatSuccessStock(entry: StockMutation, sisa: number): string {
-  return (
-    `✅ *Stok tercatat (${entry.id}):*\n` +
-    `• ${entry.produk} ${entry.arah} ${entry.qty} ${entry.satuan}\n` +
-    `• Sisa stok: ${sisa} ${entry.satuan}`
-  );
-}
+// F3: formatSuccessCash/formatSuccessStock pindah ke lib/chat/format.ts
 
 async function handleErpChat(opts: {
   intent: "cash" | "stock" | "hpp";
@@ -4153,17 +3719,7 @@ async function handleErpChat(opts: {
   };
 }
 
-function formatSuccessHpp(r: HppReport): string {
-  return (
-    `✅ *HPP dihitung (${r.id}):*\n` +
-    `• Total biaya: Rp ${r.totalBiayaRp.toLocaleString("id-ID")}\n` +
-    `• Volume: ${r.volumePanenKg} kg → *HPP Rp ${r.hppPerKg.toLocaleString("id-ID")}/kg*\n` +
-    (r.hargaJualPerKg !== undefined
-      ? `• Margin: Rp ${(r.marginPerKg || 0).toLocaleString("id-ID")}/kg (${r.marginPersen || 0}%)\n`
-      : "") +
-    (r.totalPendapatanRp ? `• Pendapatan tercatat: Rp ${r.totalPendapatanRp.toLocaleString("id-ID")}` : "")
-  );
-}
+// F3: formatSuccessHpp pindah ke lib/chat/format.ts
 // Mesin keputusan intent: "gemini" | "laya" | "auto" (default: Gemini bila
 // GEMINI_API_KEY terisi, else sidecar Laya). Kedua engine berbagi bentuk hasil
 // {intent, confidence, model, source} + cache 60 mnt. Regex tetap jalan dulu
@@ -4786,17 +4342,7 @@ const ACK_AFTER_MS = Math.max(1000, Number(process.env.ACK_AFTER_MS || "7000") |
 const ACK_BG_CAP_MS = Math.max(15000, Number(process.env.ACK_BG_CAP_MS || "45000") || 45000);
 const ACK_TEXT = "⏳ Mohon izin memproses pertanyaan Anda, mohon tunggu sebentar. Jawabannya akan saya kirim segera setelah siap.";
 const ACK_UNKNOWN = "Maaf, saya belum mengetahui hal ini. Terima kasih, ini akan menjadi bahan pengembangan Hai Tani.";
-function extractAckReplyText(text: string): string {
-  const t = stripCodeFences(String(text || "")).trim();
-  const m = t.match(/\{[\s\S]*\}/);
-  if (m) {
-    try {
-      const j = JSON.parse(m[0]);
-      if (typeof j.reply === "string" && j.reply.trim()) return j.reply.trim().slice(0, 3500);
-    } catch { /* jatuh ke teks mentah */ }
-  }
-  return t.slice(0, 3500);
-}
+// F3: extractAckReplyText pindah ke lib/util.ts
 // Susulan ack: kirim jawaban asli (v1 answer-only, tanpa simpan draf/registrasi).
 function deliverAckFollowup(kind: "admin" | "petani", phone: string, question: string, p: Promise<{ text: string; provider: string; model: string }>): void {
   const t0 = Date.now();
@@ -5296,20 +4842,13 @@ export function createServerApp() {
   });
 
   // GET pemakaian jatah gratis WA per nomor (router multi-nomor, admin saja)
-  app.get("/api/wa/quota", requireSession(), async (_req, res) => {
-    const month = waMonth();
-    res.json({
-      ok: true,
-      month,
-      freeQuota: WA_FREE_QUOTA,
-      numbers: waNumbers().map((n) => ({
-        id: n.id,
-        label: n.label,
-        sent: waUsage(n.id),
-        remaining: Math.max(0, WA_FREE_QUOTA - waUsage(n.id)),
-      })),
-      stickyUsers: Object.keys(waQuota().sticky).length,
-    });
+  registerChatOpsRoutes(app, {
+    getFarmersCount: () => farmersDb.length,
+    getWebhookLogs: () => webhookLogs,
+    freeQuota: WA_FREE_QUOTA,
+    waNumbers,
+    waUsage,
+    waQuota,
   });
 
   // GET 9Router Gateway status & model discovery
@@ -5657,7 +5196,6 @@ export function createServerApp() {
     setFarmers: (rows) => { farmersDb = rows; },
     saveFarmers: saveFarmersToDisk,
     bumpDataVersion,
-    checkFarmerCompleteness,
     emitCanonicalEvent,
     requireAdminOrSelf,
     requireRequesterAdmin,
@@ -6770,7 +6308,6 @@ export function createServerApp() {
     broadcastWaText,
     broadcastWaTemplate,
     openerTemplate: WA_OPENER_TEMPLATE,
-    sanitizeText,
     requireRequesterAdmin,
   });
 
@@ -10203,30 +9740,7 @@ BATASAN & ATURAN PANJANG JAWABAN (HEMAT TOKEN):
   });
 
   // Test Ping Endpoint for Webhook Verification UI
-  app.post("/api/webhook/test-ping", requireSession(), (_req, res) => {
-    const timestamp = new Date().toISOString().replace("T", " ").substring(0, 19);
-    const logItem = {
-      id: `wh-ping-${Date.now()}`,
-      timestamp,
-      event: "test_ping",
-      detail: "Uji koneksi ping dari antarmuka Webhook Google Apps Script",
-      status: "ACTIVE",
-    };
-    webhookLogs.unshift(logItem);
-    if (webhookLogs.length > 50) webhookLogs.pop();
-
-    res.json({
-      ok: true,
-      timestamp,
-      message: "Endpoint Webhook TaniAI aktif dan siap menerima panggilan dari Google Apps Script onEdit",
-      farmersCount: farmersDb.length,
-    });
-  });
-
-  // GET Webhook Logs
-  app.get("/api/webhook/logs", requireSession(), (_req, res) => {
-    res.json(webhookLogs);
-  });
+  // F3: test-ping/webhook-logs pindah ke lib/routes/chat-ops.ts
 
   // Halaman ketertelusuran publik per petani (seed-to-table ringkas).
   // Tanpa auth (untuk QR/pembeli): no WA disamarkan, tanpa rincian kas per baris.
@@ -10818,11 +10332,7 @@ BATASAN & ATURAN PANJANG JAWABAN (HEMAT TOKEN):
     });
   });
 
-  // Explicit cancellation endpoint
-  app.post("/api/chat/cancel", requireSession(), (_req, res) => {
-    console.log("[AI Cost Optimizer] Client requested explicit cancellation.");
-    res.json({ ok: true, message: "Proses AI dibatalkan untuk menghemat token." });
-  });
+  // F3: chat/cancel pindah ke lib/routes/chat-ops.ts
 
   return app;
 }

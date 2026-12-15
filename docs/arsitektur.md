@@ -1,6 +1,6 @@
 # Arsitektur Hai Tani (F3)
 
-Peta hasil pemecahan monolit `server.ts` (11.538 → 10.874 baris, 77 route,
+Peta hasil pemecahan monolit `server.ts` (11.538 → 10.417 baris, 77 route,
 207 fungsi, 18 store global). Aturan: modul `lib/` tanpa state global kecuali
 dinyatakan; route per domain menerima dependensi eksplisit.
 

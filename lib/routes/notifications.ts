@@ -3,6 +3,7 @@
 // global server.ts).
 import type { AdminUser, AnomalyNotification, FarmerRecord, MarketCommodity } from "../../src/types";
 import { requireSession } from "../session";
+import { sanitizeText } from "../util";
 
 interface PasarPriceLike { nama: string; satuan: string; harga: number }
 type WaResult = {
@@ -19,7 +20,6 @@ export interface NotificationsDeps {
   broadcastWaText: (targets: { nama: string; noHp: string }[], body: string) => Promise<WaResult>;
   broadcastWaTemplate: (targets: { nama: string; noHp: string }[], template: string, lang: string, params: unknown[]) => Promise<WaResult>;
   openerTemplate: string;
-  sanitizeText: (s: unknown, maxLen?: number) => string;
   requireRequesterAdmin: (body: any, sessionAdmin?: AdminUser) => { ok: boolean; error?: string };
 }
 
@@ -111,9 +111,9 @@ export function registerNotificationsRoutes(app: any, deps: NotificationsDeps): 
     if (!gate.ok) {
       return res.status(403).json({ error: gate.error });
     }
-    const komoditas = deps.sanitizeText(req.body?.komoditas || "Padi", 80) || "Padi";
-    const hama = deps.sanitizeText(req.body?.hama || "wereng", 80) || "wereng";
-    const anjuran = deps.sanitizeText(req.body?.anjuran || "Lapor PPL, pasang perangkap kuning, semprot neem 2ml/L pagi hari.", 500);
+    const komoditas = sanitizeText(req.body?.komoditas || "Padi", 80) || "Padi";
+    const hama = sanitizeText(req.body?.hama || "wereng", 80) || "wereng";
+    const anjuran = sanitizeText(req.body?.anjuran || "Lapor PPL, pasang perangkap kuning, semprot neem 2ml/L pagi hari.", 500);
     const target = deps.getFarmers().filter((f) => (f.komoditas || "").toLowerCase().includes(komoditas.toLowerCase().split(" ")[0]));
     const pesan = `🐛 *[TaniAI SIAGA HAMA]*\nYth. Petani ${komoditas},\nWaspada serangan ${hama}.\n💡 ${anjuran}\n_Lapor PPL bila >10% rumpun terdampak._`;
     const notif: AnomalyNotification = {

@@ -1,4 +1,5 @@
 // F3: utilitas murni hasil ekstraksi server.ts (tanpa state global).
+import crypto from "crypto";
 import type { CashTransaction } from "../src/types";
 
 export function normalizePhone(phone?: string): string {
@@ -185,4 +186,47 @@ export function cashSaldo(rows: CashTransaction[]): { masuk: number; keluar: num
     perKategori[r.kategori] = (perKategori[r.kategori] || 0) + r.jumlahRp;
   }
   return { masuk, keluar, saldo: masuk - keluar, perKategori };
+}
+
+export function hashPhone(p?: string): string {
+  if (!p) return "";
+  try {
+    return crypto.createHash("sha256").update(String(p)).digest("hex");
+  } catch {
+    return "";
+  }
+}
+
+export function clipText(s: any, n = 8000): string {
+  const t = String(s ?? "");
+  return t.length > n ? t.slice(0, n) + "…" : t;
+}
+
+export function sanitizeText(s: unknown, maxLen = 2000): string {
+  if (typeof s !== "string") return "";
+  return s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "").slice(0, maxLen).trim();
+}
+
+export function escHtml(s: unknown): string {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => (({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }) as any)[c]);
+}
+
+export function escAttr(s: unknown): string {
+  return escHtml(s).replace(/[\r\n]+/g, " ");
+}
+
+export function stripCodeFences(t: string): string {
+  return String(t || "").replace(/^```[a-zA-Z]*\s*\n?/, "").replace(/```\s*$/, "").trim();
+}
+
+export function extractAckReplyText(text: string): string {
+  const t = stripCodeFences(String(text || "")).trim();
+  const m = t.match(/\{[\s\S]*\}/);
+  if (m) {
+    try {
+      const j = JSON.parse(m[0]);
+      if (typeof j.reply === "string" && j.reply.trim()) return j.reply.trim().slice(0, 3500);
+    } catch { /* jatuh ke teks mentah */ }
+  }
+  return t.slice(0, 3500);
 }
