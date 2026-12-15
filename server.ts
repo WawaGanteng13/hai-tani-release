@@ -64,6 +64,8 @@ import { registerAuthRoutes } from "./lib/routes/auth";
 import { registerFarmersRoutes } from "./lib/routes/farmers";
 import { registerSuppliersRoutes } from "./lib/routes/suppliers";
 import { registerErpRoutes } from "./lib/routes/erp";
+import { registerOffersRoutes } from "./lib/routes/offers";
+import { registerNotificationsRoutes } from "./lib/routes/notifications";
 import multer from "multer";
 
 dotenv.config();
@@ -6618,37 +6620,12 @@ export function createServerApp() {
   });
 
   // Kemitraan: daftar penawaran buyer (baca; tulis hanya catatan admin).
-  app.get("/api/offers", requireSession(), (_req, res) => {
-    res.json(offersDb);
-  });
-  app.patch("/api/offers/:id", requireSession(), (req, res) => {
-    const gate = requireRequesterAdmin(req.body, (req as any).sessionAdmin);
-    if (!gate.ok) {
-      return res.status(403).json({ error: gate.error });
-    }
-    const id = String(req.params.id || "").toUpperCase();
-    const o = offersDb.find((x) => x.id.toUpperCase() === id);
-    if (!o) {
-      return res.status(404).json({ error: "Penawaran tidak ditemukan." });
-    }
-    // Status terminal: field pemicu-eval (spesifikasi) tak boleh berubah pada DEAL/BATAL; catatan/followup murni tetap boleh.
-    if ((o.status === "DEAL" || o.status === "BATAL") && req.body?.spesifikasi !== undefined) {
-      return res.status(409).json({ error: `Penawaran ${o.id} sudah ${o.status} - spesifikasi tak bisa diubah.` });
-    }
-    // Status/lines milik mesin negosiasi chat; admin hanya boleh mencatat + spek.
-    if (req.body?.namaBuyer !== undefined) o.namaBuyer = String(req.body.namaBuyer || "").trim().slice(0, 60) || undefined;
-    if (req.body?.spesifikasi !== undefined) {
-      o.spesifikasi = String(req.body.spesifikasi || "").trim().slice(0, 120) || undefined;
-      for (const l of o.lines) l.spekOk = undefined;
-      evalOffer(o);
-    }
-    if (req.body?.catatan !== undefined) o.catatan = String(req.body.catatan || "").trim().slice(0, 300) || undefined;
-    if (req.body?.followupAt !== undefined) {
-      o.followupAt = req.body.followupAt === "now" ? new Date().toISOString() : undefined;
-    }
-    saveOffersToDisk();
-    bumpDataVersion();
-    res.json(o);
+  registerOffersRoutes(app, {
+    getOffers: () => offersDb,
+    saveOffers: saveOffersToDisk,
+    bumpDataVersion,
+    evalOffer,
+    requireRequesterAdmin,
   });
 
   const NEED_KAT = ["PUPUK", "OBAT", "BIBIT", "LAINNYA"];
@@ -6784,85 +6761,17 @@ export function createServerApp() {
   });
 
   // POST jalankan detektor EWS sekarang atas data cache (admin).
-  app.post("/api/notifications/scan", requireSession(), (req, res) => {
-    const gate = requireRequesterAdmin(req.body, (req as any).sessionAdmin);
-    if (!gate.ok) {
-      return res.status(403).json({ error: gate.error });
-    }
-    const daftar = (pasarCache?.daftar || []) as PasarPrice[];
-    const before = notificationsDb.length;
-    try {
-      detectPriceAnomalies(daftar);
-    } catch (e: any) {
-      return res.status(502).json({ error: "Deteksi gagal", detail: String(e?.message || e) });
-    }
-    res.json({
-      ok: true,
-      scanned: daftar.length,
-      cacheAt: pasarCache ? new Date(pasarCache.at).toISOString() : null,
-      baru: notificationsDb.length - before,
-      anomali: commoditiesDb
-        .filter((c) => c.statusAnomali !== "NORMAL")
-        .map((c) => ({ nama: c.nama, status: c.statusAnomali, pct: c.perubahanPersen, harga: c.hargaSekarang, kemarin: c.hargaKemarin })),
-    });
-  });
-
-  // POST broadcast anomaly notification to farmers
-  app.post("/api/notifications/broadcast", requireSession(), async (req, res) => {
-    const gate = requireRequesterAdmin(req.body, (req as any).sessionAdmin);
-    if (!gate.ok) {
-      return res.status(403).json({ error: gate.error });
-    }
-    const { komoditasId } = req.body;
-    const commodity = commoditiesDb.find((c) => c.id === komoditasId);
-    if (!commodity) {
-      return res.status(404).json({ error: "Komoditas tidak ditemukan" });
-    }
-
-    // Find farmers growing this commodity
-    const matchingFarmers = farmersDb.filter((f) =>
-      f.komoditas.toLowerCase().includes(commodity.nama.toLowerCase().split(" ")[0])
-    );
-
-    const isSurge = commodity.statusAnomali === "LONJAKAN_EKSTREM";
-    const alertMessage = isSurge
-      ? `📢 [TaniAI ALERT HARGA PASAR]\nBpk/Ibu Petani ${commodity.nama}, harga pasar melonjak tinggi mencapai Rp ${commodity.hargaSekarang.toLocaleString("id-ID")}/kg (+${commodity.perubahanPersen}%).\n💡 Rekomendasi: ${commodity.rekomendasiPetani}`
-      : `⚠️ [TaniAI PERINGATAN PASAR]\nBpk/Ibu Petani ${commodity.nama}, harga pasar mengalami pelemahan di Rp ${commodity.hargaSekarang.toLocaleString("id-ID")}/kg (${commodity.perubahanPersen}%).\n💡 Rekomendasi: ${commodity.rekomendasiPetani}`;
-
-    const newNotif: AnomalyNotification = {
-      id: `notif-${Date.now()}`,
-      komoditas: commodity.nama,
-      tipeAnomali: commodity.statusAnomali as any,
-      pesanPeringatan: alertMessage,
-      waktuKirim: new Date().toLocaleDateString("id-ID", { day: "2-digit", month: "short", year: "numeric" }) + ", " + new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }) + " WIB",
-      jumlahPetaniTerdampak: Math.max(matchingFarmers.length, 1),
-      status: "Terkirim",
-      targetPetaniNames: matchingFarmers.length > 0 ? matchingFarmers.map((f) => f.nama) : ["Seluruh Petani Terdaftar"],
-    };
-
-    notificationsDb.unshift(newNotif);
-    // viaWa=true → teks (butuh jendela 24 jam; di luar itu 131047).
-    // viaWa="template" → template statis pembuka jendela (terkirim kapan pun).
-    let wa: { attempted: number; sent: number; failed: { nama: string; to: string; errorCode?: number; error?: string }[] } | { attempted: 0; reason: string } = { attempted: 0, reason: "viaWa tidak diminta" };
-    if (req.body?.viaWa === true) {
-      if (matchingFarmers.length > 0) {
-        wa = await broadcastWaText(matchingFarmers.map((f) => ({ nama: f.nama, noHp: f.noHp })), alertMessage);
-      } else {
-        wa = { attempted: 0, reason: "tanpa petani target bernomor" };
-      }
-    } else if (req.body?.viaWa === "template") {
-      if (matchingFarmers.length > 0) {
-        wa = await broadcastWaTemplate(matchingFarmers.map((f) => ({ nama: f.nama, noHp: f.noHp })), WA_OPENER_TEMPLATE, "id", []);
-      } else {
-        wa = { attempted: 0, reason: "tanpa petani target bernomor" };
-      }
-    }
-    res.json({ success: true, notification: newNotif, recipientsCount: newNotif.jumlahPetaniTerdampak, wa });
-  });
-
-  // GET notifications list
-  app.get("/api/notifications", requireSession(), (_req, res) => {
-    res.json(notificationsDb);
+  registerNotificationsRoutes(app, {
+    getNotifications: () => notificationsDb,
+    getCommodities: () => commoditiesDb,
+    getFarmers: () => farmersDb,
+    getPasarCache: () => pasarCache,
+    detectPriceAnomalies,
+    broadcastWaText,
+    broadcastWaTemplate,
+    openerTemplate: WA_OPENER_TEMPLATE,
+    sanitizeText,
+    requireRequesterAdmin,
   });
 
   // GET ringkasan aktivitas terakhir (umpan dasbor admin)
@@ -10503,43 +10412,7 @@ BATASAN & ATURAN PANJANG JAWABAN (HEMAT TOKEN):
   });
 
   // Broadcast hama khusus (template + endpoint sendiri).
-  app.post("/api/notifications/pest-broadcast", requireSession(), async (req, res) => {
-    const gate = requireRequesterAdmin(req.body, (req as any).sessionAdmin);
-    if (!gate.ok) {
-      return res.status(403).json({ error: gate.error });
-    }
-    const komoditas = sanitizeText(req.body?.komoditas || "Padi", 80) || "Padi";
-    const hama = sanitizeText(req.body?.hama || "wereng", 80) || "wereng";
-    const anjuran = sanitizeText(req.body?.anjuran || "Lapor PPL, pasang perangkap kuning, semprot neem 2ml/L pagi hari.", 500);
-    const target = farmersDb.filter((f) => (f.komoditas || "").toLowerCase().includes(komoditas.toLowerCase().split(" ")[0]));
-    const pesan = `🐛 *[TaniAI SIAGA HAMA]*\nYth. Petani ${komoditas},\nWaspada serangan ${hama}.\n💡 ${anjuran}\n_Lapor PPL bila >10% rumpun terdampak._`;
-    const notif: AnomalyNotification = {
-      id: `pest-${Date.now()}`,
-      komoditas,
-      tipeAnomali: "PERINGATAN_PASAR",
-      pesanPeringatan: pesan,
-      waktuKirim: new Date().toLocaleString("id-ID") + " WIB",
-      jumlahPetaniTerdampak: Math.max(target.length, 1),
-      status: "Terkirim",
-      targetPetaniNames: target.length ? target.map((f) => f.nama) : ["Seluruh Petani Terdaftar"],
-    };
-    notificationsDb.unshift(notif);
-    let wa: { attempted: number; sent: number; failed: { nama: string; to: string; errorCode?: number; error?: string }[] } | { attempted: 0; reason: string } = { attempted: 0, reason: "viaWa tidak diminta" };
-    if (req.body?.viaWa === true) {
-      if (target.length > 0) {
-        wa = await broadcastWaText(target.map((f) => ({ nama: f.nama, noHp: f.noHp })), pesan);
-      } else {
-        wa = { attempted: 0, reason: "tanpa petani target bernomor" };
-      }
-    } else if (req.body?.viaWa === "template") {
-      if (target.length > 0) {
-        wa = await broadcastWaTemplate(target.map((f) => ({ nama: f.nama, noHp: f.noHp })), WA_OPENER_TEMPLATE, "id", []);
-      } else {
-        wa = { attempted: 0, reason: "tanpa petani target bernomor" };
-      }
-    }
-    res.json({ success: true, notification: notif, wa });
-  });
+  // F3: pest-broadcast pindah ke lib/routes/notifications.ts (registerNotificationsRoutes).
 
   // HALAMAN PUBLIK (tanpa sesi): ringkasan statistik + titik peta teranonimasi.
   // Tanpa noHp/kontak/alamat detail. Nama + komoditas + kabupaten tampil sesuai
