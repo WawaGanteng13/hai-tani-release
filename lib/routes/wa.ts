@@ -11,6 +11,7 @@ import {
   clipText, hashPhone, isValidIsoDate, isValidMusim, isValidWaCoords,
   normalizePhone, sanitizeText,
 } from "../util";
+import { CASH_KATEGORI_KELUAR, CASH_KATEGORI_MASUK, STOCK_SATUAN } from "../data/config";
 
 export interface WaDeps {
   getAdmins: () => AdminUser[];
@@ -49,9 +50,7 @@ export interface WaDeps {
   waNoteInbound: (from: string, recvId: string) => void;
   cashSheetAliases: Set<string>;
   stockSheetAliases: Set<string>;
-  cashKategoriMasuk: string[];
-  cashKategoriKeluar: string[];
-  stockSatuan: string[];
+  // F3: kategori/satuan ERP kini import langsung dari lib/data/config.ts
   pplLine: string;
 }
 
@@ -405,7 +404,7 @@ export function registerWaRoutes(app: any, deps: WaDeps): void {
           else if (col === 4 && (v.toUpperCase() === "MASUK" || v.toUpperCase() === "KELUAR")) {
             rec.jenis = v.toUpperCase() as CashTransaction["jenis"];
           } else if (col === 5 && v) {
-            const allowed = rec.jenis === "MASUK" ? deps.cashKategoriMasuk : deps.cashKategoriKeluar;
+            const allowed = rec.jenis === "MASUK" ? CASH_KATEGORI_MASUK : CASH_KATEGORI_KELUAR;
             if (allowed.includes(v)) rec.kategori = v;
           } else if (col === 6 && v) {
             const n = Number(v);
@@ -424,7 +423,7 @@ export function registerWaRoutes(app: any, deps: WaDeps): void {
           const rec = deps.getStock()[row - 2];
           const v = value === undefined || value === null ? "" : String(value);
           if (col === 3 && v) rec.produk = sanitizeText(v, 80);
-          else if (col === 4 && v && deps.stockSatuan.includes(v)) rec.satuan = v;
+          else if (col === 4 && v && STOCK_SATUAN.includes(v)) rec.satuan = v;
           else if (col === 5 && ["MASUK", "KELUAR", "PENYESUAIAN"].includes(v.toUpperCase())) {
             rec.arah = v.toUpperCase() as StockMutation["arah"];
           } else if (col === 6 && v) {

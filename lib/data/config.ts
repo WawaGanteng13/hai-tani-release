@@ -24,3 +24,12 @@ export const TTS_VOICE = "Kore";
 export const PPL_LINE = "🙏 Pastikan konfirmasi ke PPL/dinas setempat sebelum aplikasi.";
 
 export const ACK_TEXT = "⏳ Mohon izin memproses pertanyaan Anda, mohon tunggu sebentar. Jawabannya akan saya kirim segera setelah siap.";
+
+export const CASH_KATEGORI_MASUK = ["Penjualan Panen", "Subsidi/Bantuan", "Pinjaman", "Lainnya"];
+
+export const CASH_KATEGORI_KELUAR = [
+  "Benih", "Pupuk", "Pestisida", "Upah Tenaga", "Sewa Lahan/Alat",
+  "Transportasi", "Irigasi/BBM", "Cicilan", "Lainnya",
+];
+
+export const STOCK_SATUAN = ["kg", "gram", "liter", "ml", "sak", "botol", "bungkus", "pak", "unit"];

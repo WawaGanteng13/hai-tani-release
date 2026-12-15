@@ -8,13 +8,7 @@ import type {
   StockMutation, SupplierRecord, UserRecord,
 } from "../../src/types";
 
-interface HppChatDraft {
-  farmerId?: string;
-  komoditas?: string;
-  musimTanam?: string;
-  volumePanenKg?: number;
-  hargaJualPerKg?: number;
-}
+import type { HppChatDraft } from "../chat/extract";
 import {
   cashSaldo, clipText, fmtKg, fmtRp, hashPhone, komMatch, maskPhone,
   normalizePhone, parseQtyKg, parseRpPerKg, sanitizeText, stripCodeFences,
