@@ -102,6 +102,10 @@ import { createWaOutbound, WaSendResult } from "./lib/wa/outbound";
 import { createNotify, NotifyChannel } from "./lib/notify/orders";
 import { createFulfil } from "./lib/notify/fulfil";
 import { createAiProviders, DecisionIntent, ChatMessage, AiProvider } from "./lib/ai/providers";
+import { cleanHost, kartuPublicBase, buildKartuPdf } from "./lib/media/kartu";
+import { createMedia } from "./lib/media/voice-vision";
+import { createTraining } from "./lib/media/training";
+import { cariReferensiTani, blokReferensiLLM, rujukanPupuk } from "./lib/agro/referensi";
 import multer from "multer";
 
 dotenv.config();
@@ -457,49 +461,8 @@ function writeJsonAtomic(file: string, data: unknown, label: string) {
 // Media biner (voice/image) disimpan terpisah di data/training/media/HARI/;
 // JSONL hanya mencatat path relatif + transkrip/hasil analisis.
 // Privasi: nomor pengirim TIDAK disimpan mentah, hanya hash sha256.
-// Tak pernah melempar: kegagalan simpan hanya di-log agar bot tak terpengaruh.
-// Nonaktifkan darurat via env TRAINING_STORE_OFF=1.
-const TRAINING_DIR = path.join(DATA_DIR, "training");
-// F3: hashPhone/clipText pindah ke lib/util.ts
-function trainingLog(entry: Record<string, unknown>): void {
-  try {
-    if (process.env.TRAINING_STORE_OFF === "1") return;
-    if (!fs.existsSync(TRAINING_DIR)) fs.mkdirSync(TRAINING_DIR, { recursive: true });
-    const day = new Date().toISOString().slice(0, 10);
-    const line = JSON.stringify({ ts: new Date().toISOString(), ...entry }) + "\n";
-    fs.appendFileSync(path.join(TRAINING_DIR, `events-${day}.jsonl`), line, "utf-8");
-  } catch (err) {
-    console.error("[Training] gagal simpan:", (err as any)?.message || err);
-  }
-}
-// Simpan biner media untuk training; kembalikan path relatif ("" bila gagal).
-function trainingSaveMedia(kind: "voice" | "image" | "document", buf: Buffer, mime: string): string {
-  try {
-    const day = new Date().toISOString().slice(0, 10);
-    const dir = path.join(TRAINING_DIR, "media", day);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    const m = String(mime || "").toLowerCase();
-    const ext = m.includes("png") ? "png"
-      : m.includes("jpeg") || m.includes("jpg") ? "jpg"
-      : m.includes("webp") ? "webp"
-      : m.includes("ogg") ? "ogg"
-      : m.includes("mp3") || m.includes("mpeg") ? "mp3"
-      : m.includes("wav") ? "wav"
-      : m.includes("pdf") ? "pdf"
-      : m.includes("wordprocessingml") || m.includes("msword") ? "docx"
-      : m.includes("spreadsheetml") || m.includes("ms-excel") ? "xlsx"
-      : m.includes("csv") ? "csv"
-      : m.includes("text/plain") ? "txt"
-      : kind === "image" ? "jpg" : kind === "document" ? "bin" : "webm";
-    const id = `${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
-    const rel = `media/${day}/${kind}-${id}.${ext}`;
-    fs.writeFileSync(path.join(TRAINING_DIR, rel), buf);
-    return rel;
-  } catch (err) {
-    console.error("[Training] gagal simpan media:", (err as any)?.message || err);
-    return "";
-  }
-}
+// F3: training store pindah ke lib/media/training.ts
+const { TRAINING_DIR, trainingLog, trainingSaveMedia } = createTraining({ dataDir: DATA_DIR });
 
 // nextId: single source di ./lib/next-id (ada self-check).
 function saveFarmersToDisk() {
@@ -729,59 +692,7 @@ function receiveCommission(affId: string, actorPhone: string): { aff: AffiliateS
   return { aff: a, kasId: record.id };
 }
 
-// FR-04: basis URL publik untuk tautan kartu WA. Urutan: env eksplisit ->
-// file status tunnel ops (otomatis ikut URL ngrok aktif) -> host request.
-function kartuPublicBase(fallbackHost: string): string {
-  const env = (process.env.KARTU_PUBLIC_BASE || "").trim().replace(/\/+$/, "");
-  if (/^https?:\/\//i.test(env)) return env;
-  try {
-    const last = fs.readFileSync("C:\\Users\\USER\\hai-tani-ops\\last-status.txt", "utf8");
-    const m = last.match(/pub=(https?:\/\/[^\s]+)/);
-    if (m) return m[1].replace(/\/+$/, "");
-  } catch (_e) { /* abaikan: pakai host request */ }
-  const proto = /localhost|127\.0\.0\.1/i.test(fallbackHost) ? "http" : "https";
-  return `${proto}://${cleanHost(fallbackHost)}`;
-}
-
-// FR-04: susun PDF Kartu Tanda Registrasi (A6) + QR ID petani.
-async function buildKartuPdf(f: FarmerRecord): Promise<ArrayBuffer> {
-  const qr = await QRCode.toDataURL(`HAITANI:${f.id}`, { width: 240, margin: 1 });
-  const doc = new jsPDF({ unit: "mm", format: [105, 148] });
-  doc.setFillColor(5, 150, 105);
-  doc.rect(0, 0, 105, 26, "F");
-  doc.setTextColor(255, 255, 255);
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(11);
-  doc.text("KARTU TANDA REGISTRASI PETANI", 52.5, 10, { align: "center" });
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(9);
-  doc.text("Hai Tani - Kang Tani AI", 52.5, 17, { align: "center" });
-  doc.setTextColor(20, 20, 20);
-  const rows: Array<[string, string]> = [
-    ["ID", f.id],
-    ["Nama", f.nama || "-"],
-    ["No HP", maskPhone(f.noHp)],
-    ["Komoditas", [f.komoditas, f.varietas].filter(Boolean).join(" / ") || "-"],
-    ["Luas Lahan", f.luasLahanFormatted || `${Number(f.luasLahan || 0)} Ha`],
-    ["Kabupaten", f.kabupaten || "-"],
-    ["Status", f.statusVerifikasi || "-"],
-    ["Terdaftar", String(f.timestamp || "").slice(0, 10) || "-"],
-  ];
-  let y = 34;
-  doc.setFontSize(10);
-  for (const [k, v] of rows) {
-    const val = String(v || "-").slice(0, 34);
-    doc.setFont("helvetica", "bold");
-    doc.text(`${k}:`, 10, y);
-    doc.setFont("helvetica", "normal");
-    doc.text(val, 38, y);
-    y += 7;
-  }
-  doc.addImage(qr, "PNG", 32.5, 94, 40, 40);
-  doc.setFontSize(8);
-  doc.text(`Pindai: HAITANI:${f.id}`, 52.5, 139, { align: "center" });
-  return doc.output("arraybuffer");
-}
+// F3: kartuPublicBase+buildKartuPdf pindah ke lib/media/kartu.ts
 
 // Inisialisasi data storage saat server pertama kali booting
 initPersistence();
@@ -799,7 +710,7 @@ const { waOutboundConfig, waQuota, waQuotaSave, waNumbers, waUsage, waNoteInboun
 const { notifyFarmersNewOrder, sendNotifyText, notifyBuyerOffer, notifyDealClosed, advanceFulfilToFoto, notifyFulfilFrozen } = createNotify({ getFarmers: () => farmersDb, getUsers: () => usersDb, getAdmins: () => adminsDb, saveOffersToDisk, waOutboundConfig, sendWaText, sendWaTemplate, emitCanonicalEvent });
 
 // F3: fulfil media/lokasi pindah ke lib/notify/fulfil.ts
-const { fulfilFindUser, fulfilTouchUser, pickFulfilFotoOffer, handleFulfilFoto, handleFulfilLocation } = createFulfil({ getFarmers: () => farmersDb, getUsers: () => usersDb, getOffers: () => offersDb, saveUsersToDisk, saveOffersToDisk, judgeImageForOffer, sendWaImage, sendWaLocation, advanceFulfilToFoto, emitCanonicalEvent });
+const { fulfilFindUser, fulfilTouchUser, pickFulfilFotoOffer, handleFulfilFoto, handleFulfilLocation } = createFulfil({ getFarmers: () => farmersDb, getUsers: () => usersDb, getOffers: () => offersDb, saveUsersToDisk, saveOffersToDisk, judgeImageForOffer: ((...a: [Buffer, string, Offer]) => judgeImageForOffer(...a)) as typeof judgeImageForOffer, sendWaImage, sendWaLocation, advanceFulfilToFoto, emitCanonicalEvent });
 
 // Universal Entity Extractor from conversation text / voice note
 // F3: ekstraktor teks pindah ke lib/chat/extract.ts
@@ -1744,227 +1655,17 @@ function handleFastSmalltalk(
 
 // ---- Media AI bersama (dipakai /api/audio-transcribe + /api/wa-media) ----
 // F3: MEDIA_VISION_MODEL pindah ke lib/data/
-async function transcribeAudioBuffer(buf: Buffer, mime: string): Promise<{ transcription: string; extracted: any }> {
-  const ai = getGemini();
-  if (!ai) throw new Error("kunci AI belum valid");
-  const prompt = `Dengarkan rekaman audio suara ini dari seorang petani atau petugas pertanian di Indonesia.
-Lakukan:
-0. ANTI-KARANGAN: jika audio TIDAK berisi ucapan manusia yang jelas (hening, nada/beep, derau, musik), isi "transcription" dengan string KOSONG dan semua "extracted" null. JANGAN PERNAH mengarang ucapan/nama/data dari suara non-ujaran.
-1. Transkripsikan apa yang diucapkan secara verbatim dan akurat ke dalam teks bahasa Indonesia.
-2. Analisis dan ekstrak data petani jika ada:
-   - nama: nama petani (misal: "Pak Suparman", "Pak Ahmad", "Ibu Siti")
-   - komoditas: tanaman pangan / hortikultura (misal: "Padi", "Jagung", "Cabai Rawit", "Bawang Merah")
-   - varietas: varietas jika disebutkan (misal: "Ciherang", "Inpari 32", "Bisi 18")
-   - luasLahan: angka dalam Hektar (misal 1.5 atau 0.5 atau jika dalam m2 konversi ke Ha)
-   - luasLahanFormatted: teks string (misal: "1.5 Ha")
-   - kabupaten: nama kabupaten/kota jika ada (misal: "Subang", "Karawang")
-   - alamat: desa atau kecamatan jika ada
-   - estimasiPanen: bulan atau waktu perkiraan panen jika disebutkan
+// F3: media AI pindah ke lib/media/voice-vision.ts
+const { transcribeAudioBuffer, encodeOpus, synthesizeSpeech, simpanKasusDiagnosa, analyzeImageBuffer, judgeImageForOffer, generateMediaWithFallback, getDiagnosaFile } = createMedia({ dataDir: DATA_DIR, readJsonSafe, writeJsonAtomic, getGemini, extractFarmerFromText });
+// F3: encodeOpus pindah ke lib/media/voice-vision.ts
+// F3: synthesizeSpeech pindah ke lib/media/voice-vision.ts
+// F3: cariReferensiTani+blokReferensiLLM+rujukanPupuk pindah ke lib/agro/referensi.ts
+// F3: simpanKasusDiagnosa pindah ke lib/media/voice-vision.ts
+// F3: analyzeImageBuffer pindah ke lib/media/voice-vision.ts
 
-Kembalikan HANYA format JSON valid tanpa tanda markdown:
-{
-  "transcription": "teks ucapan dalam rekaman",
-  "extracted": {
-    "nama": "nama atau null",
-    "komoditas": "komoditas atau null",
-    "varietas": "varietas atau null",
-    "luasLahan": null,
-    "luasLahanFormatted": null,
-    "alamat": null,
-    "kabupaten": null,
-    "estimasiPanen": null
-  }
-}`;
-  const contents = [
-    {
-      role: "user",
-      parts: [
-        { inlineData: { mimeType: mime || "audio/webm", data: buf.toString("base64") } },
-        { text: prompt },
-      ],
-    },
-  ];
-  const responseText = stripCodeFences(await generateMediaWithFallback(ai, contents));
-  let parsed: any = {};
-  try {
-    const jsonMatch = responseText.match(/\{[\s\S]*\}/);
-    parsed = JSON.parse(jsonMatch ? jsonMatch[0] : responseText);
-  } catch {
-    parsed = { transcription: responseText.trim(), extracted: {} };
-  }
-  // Also run rule-based extractor on the transcribed text for high recall
-  const ruleBased = extractFarmerFromText(parsed.transcription || "", {});
-  return {
-    transcription: parsed.transcription || "",
-    extracted: { ...scrubUnmentionedEstimates(parsed.extracted, parsed.transcription || ""), ...(ruleBased.extracted || {}) },
-  };
-}
-// P-vn: teks -> suara (Gemini TTS, PCM 24kHz mono -> OGG/Opus via ffmpeg).
-// F3: TTS_MODEL pindah ke lib/data/
-// F3: TTS_VOICE pindah ke lib/data/
-function encodeOpus(pcm: Buffer): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    if (!ffmpegPath) return reject(new Error("ffmpeg tak tersedia"));
-    const out: Buffer[] = [];
-    let err = "";
-    const ff = spawn(String(ffmpegPath), [
-      "-y", "-v", "error",
-      "-f", "s16le", "-ar", "24000", "-ac", "1", "-i", "pipe:0",
-      "-c:a", "libopus", "-b:a", "32k", "-f", "ogg", "pipe:1",
-    ]);
-    const t = setTimeout(() => { try { ff.kill("SIGKILL"); } catch {} reject(new Error("ffmpeg timeout")); }, 20000);
-    ff.stdout.on("data", (c: Buffer) => out.push(Buffer.from(c)));
-    ff.stderr.on("data", (c: Buffer) => { err += String(c).slice(0, 300); });
-    ff.on("error", (e: any) => { clearTimeout(t); reject(e); });
-    ff.on("close", (code: number) => {
-      clearTimeout(t);
-      const ogg = Buffer.concat(out);
-      if (code === 0 && ogg.length > 0) resolve(ogg);
-      else reject(new Error("ffmpeg gagal: " + (err || ("exit " + code))));
-    });
-    ff.stdin.on("error", () => {});
-    ff.stdin.end(pcm);
-  });
-}
-async function synthesizeSpeech(text: string): Promise<{ buf: Buffer; mime: string }> {
-  const ai = getGemini();
-  if (!ai) throw new Error("kunci AI belum valid");
-  const say = String(text || "").replace(/[*_`#>\[\]()]/g, "").replace(/\s+/g, " ").trim().slice(0, 600);
-  if (!say) throw new Error("teks kosong");
-  const resp = await ai.models.generateContent({
-    model: TTS_MODEL,
-    contents: [{ role: "user", parts: [{ text: `Ucapkan kalimat berikut dalam Bahasa Indonesia dengan ramah dan jelas:\n${say}` }] }],
-    config: {
-      responseModalities: ["AUDIO"],
-      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: TTS_VOICE } } },
-      abortSignal: AbortSignal.timeout(25000),
-    } as any,
-  });
-  const parts: any[] = (resp as any)?.candidates?.[0]?.content?.parts || [];
-  const audioPart = parts.find((p) => p?.inlineData?.data);
-  const b64 = String(audioPart?.inlineData?.data || "");
-  if (!b64) throw new Error("TTS tanpa audio");
-  const ogg = await encodeOpus(Buffer.from(b64, "base64"));
-  return { buf: ogg, mime: "audio/ogg" };
-}
-// ---- Asisten agronomi agenik: retrieval korpus terverifikasi ----
-// Pola: keyword-gated (tanpa embedding) -> top-2 entri -> sitasi [REF-xxx] +
-// eskalasi PPL. Dipakai Q&A chat (via callUniversalAI), kalkulator pupuk,
-// dan langkah kedua analisis foto. Bukan RAG vektor; korpus starter dikurasi.
-// F3: REF_GATE_RE pindah ke lib/data/
-type RefHit = { ref: (typeof REFERENSI_PERTANIAN)[number]; skor: number };
-function cariReferensiTani(teks: string, topN = 2): Array<(typeof REFERENSI_PERTANIAN)[number]> {
-  try {
-    const t = String(teks || "").toLowerCase();
-    if (!REF_GATE_RE.test(t)) return [];
-    const scored: RefHit[] = REFERENSI_PERTANIAN.map((r) => {
-      let skor = 0;
-      for (const k of r.kunci) if (k && t.includes(k.toLowerCase())) skor += 3;
-      for (const c of r.komoditas) if (c && t.includes(c.toLowerCase())) skor += 2;
-      return { ref: r, skor };
-    }).filter((x) => x.skor >= 3).sort((a, b) => b.skor - a.skor);
-    return scored.slice(0, Math.max(1, topN)).map((x) => x.ref);
-  } catch {
-    return [];
-  }
-}
-// F3: PPL_LINE pindah ke lib/data/
-function blokReferensiLLM(tanya: string): string {
-  const hits = cariReferensiTani(tanya, 2);
-  if (hits.length === 0) return "";
-  const daftar = hits.map((h) => `[${h.id}] ${h.judul} — ${h.isi} (Sumber: ${h.sumber})`).join("\n");
-  return `[REFERENSI TERVERIFIKASI — pakai bila relevan dengan pertanyaan; jawab sebagai asisten agronomi: cantumkan kode [REF-xxx] tiap fakta dosis/produk, JANGAN mengarang dosis di luar referensi; tutup saran tanaman dengan: "${PPL_LINE}" Bila tak relevan, abaikan blok ini.]\n${daftar}`;
-}
-function rujukanPupuk(crop: string): string {
-  const hits = cariReferensiTani(`pupuk ${crop} dosis`, 2).filter((h) => h.kategori === "pupuk");
-  if (hits.length === 0) return "";
-  return `\n\n📚 *Rujukan terverifikasi:*\n` + hits.map((h) => `• [${h.id}] ${h.judul} (${h.sumber})`).join("\n") + `\n${PPL_LINE}`;
-}
-// ---- Rekam kasus diagnosa foto (loop agenik: analisis -> padanan -> tindak lanjut) ----
-const DIAGNOSA_FILE = path.join(DATA_DIR, "diagnosa_db.json");
-function simpanKasusDiagnosa(c: { farmerId?: string; senderHash?: string; mediaPath?: string; ringkasan: string; matchIds: string[]; status: string }): string {
-  try {
-    const arr = readJsonSafe<any[]>(DIAGNOSA_FILE, [], "diagnosa_db.json");
-    const list = Array.isArray(arr) ? arr : [];
-    const id = nextId("DG", list.map((x) => x?.id).filter(Boolean));
-    const rec = { id, ts: new Date().toISOString(), farmerId: c.farmerId || "", senderHash: c.senderHash || "", mediaPath: c.mediaPath || "", ringkasan: String(c.ringkasan || "").slice(0, 500), matchIds: c.matchIds || [], status: c.status };
-    list.unshift(rec);
-    writeJsonAtomic(DIAGNOSA_FILE, list, "diagnosa_db.json");
-    try { mirrorDoc("diagnosa", id, rec as any).catch(() => {}); } catch {}
-    return id;
-  } catch {
-    return "";
-  }
-}
-async function analyzeImageBuffer(buf: Buffer, mime: string, caption = ""): Promise<string> {
-  const ai = getGemini();
-  if (!ai) throw new Error("kunci AI belum valid");
-  const cap = String(caption || "").trim().slice(0, 500);
-  const prompt = `Kamu Kang Tani AI, asisten pertanian Indonesia di WhatsApp.
-Deskripsikan foto ini singkat (maksimal 5 baris/bullet):
-1. Apa isi foto (tanaman/hewan/lahan/dokumen/lainnya)?
-2. Jika tanaman: kemungkinan komoditas + gejala hama/penyakit/kekurangan unsur yang terlihat (atau "tampak sehat" bila tak ada gejala jelas).
-3. Satu saran tindak lanjut paling relevan (atau pertanyaan klarifikasi bila foto tak jelas).
-ANTI-KARANGAN: jika foto kosong/tidak terbaca (hitam total, 1 piksel, buram total), katakan terus-terang fotonya tidak bisa dibaca dan JANGAN mengarang isi — abaikan caption bila visual tak mendukung. Jangan pernah membuat estimasi panen/tonase/waktu dari foto.
-${cap ? `Konteks dari pengirim: "${cap}"\n` : ""}Jawab bahasa Indonesia santai-profesional, format WhatsApp (*bold*, bullet •). Tanpa pagar kode.`;
-  const contents = [
-    {
-      role: "user",
-      parts: [
-        { inlineData: { mimeType: mime || "image/jpeg", data: buf.toString("base64") } },
-        { text: prompt },
-      ],
-    },
-  ];
-  return stripCodeFences(await generateMediaWithFallback(ai, contents)).trim();
-}
+// F3: judgeImageForOffer pindah ke lib/media/voice-vision.ts
 
-// Juri foto fulfil: cocokkan foto seller vs komoditas+spek buyer (verdict JSON).
-// BUKAN prompt agronomi — ini gerbang teruskan/tahan. Stub CI via DISABLE_VISION_JUDGE.
-async function judgeImageForOffer(buf: Buffer, mime: string, o: Offer): Promise<{ cocok: boolean; alasan: string }> {
-  if (process.env.DISABLE_VISION_JUDGE === "true") return { cocok: true, alasan: "stub" };
-  const ai = getGemini();
-  if (!ai) throw new Error("kunci AI belum valid");
-  const prompt = `Kamu pemeriksa kualitas marketplace pertanian. Buyer memesan: ${o.komoditas} ${fmtKg(Number(o.qtyKg) || 0)}. Spesifikasi buyer: ${o.spesifikasi || "(tidak ada spesifikasi khusus)"}.\nNilai foto barang dari seller ini. Jawab HANYA JSON valid: {"cocok": true|false, "alasan": "..."}. Cocok = komoditas benar + kondisi wajar + foto jelas (bukan hitam/buram total). Tegas tapi adil; alasan 1 kalimat Indonesia.`;
-  const text = await generateMediaWithFallback(ai, [{ role: "user", parts: [{ inlineData: { mimeType: mime || "image/jpeg", data: buf.toString("base64") } }, { text: prompt }] }]);
-  try {
-    const j = JSON.parse(stripCodeFences(text));
-    return { cocok: !!j.cocok, alasan: String(j.alasan || "").slice(0, 300) };
-  } catch {
-    return { cocok: false, alasan: "penilaian tak terbaca, kirim ulang foto yang jelas" };
-  }
-}
-
-// Media (voice+vision) memakai rantai model yang sama dengan teks: bila model
-// utama 503/penuh, coba berikutnya. Tanpa ini 1 model down = seluruh media mati.
-async function generateMediaWithFallback(ai: any, contents: any): Promise<string> {
-  const models = ["gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.8-flash"];
-  let lastErr: any = null;
-  for (const model of models) {
-    try {
-      const response: any = await ai.models.generateContent({
-        model,
-        contents,
-        config: { abortSignal: AbortSignal.timeout(25000) },
-      });
-      let text = "";
-      try {
-        const parts = response?.candidates?.[0]?.content?.parts;
-        if (Array.isArray(parts)) text = parts.map((p: any) => (typeof p?.text === "string" ? p.text : "")).join("");
-      } catch {}
-      if (!text && typeof response?.text === "string") text = response.text;
-      if (text) {
-        console.log(`[Gemini Media] model=${model} chars=${text.length}`);
-        return text;
-      }
-      lastErr = new Error(`Respons kosong dari ${model}`);
-    } catch (err: any) {
-      lastErr = err;
-      console.log(`[Gemini Media] Model ${model} fallback triggered (${err?.status || err?.message || err}), trying next...`);
-    }
-  }
-  throw lastErr || new Error("All Gemini media models failed");
-}
+// F3: generateMediaWithFallback pindah ke lib/media/voice-vision.ts
 
 // F3: isRegistration/Listing/AnalyticsQuery pindah ke lib/chat/intent.ts
 
@@ -2107,10 +1808,7 @@ function loadEventsDb(): void {
     console.error("[Events] gagal memuat event kanonis:", err);
   }
 }
-function cleanHost(h: unknown, fb = "localhost:3000"): string {
-  const s = String(h || fb).slice(0, 80);
-  return /^[\w.\-:]+$/.test(s) ? s : fb;
-}
+// F3: cleanHost pindah ke lib/media/kartu.ts
 // F3: ADD_WORDS/isAddRegex/needsReasoningMsg/isDeterministicFarmerData/scrubUnmentionedEstimates/ERP_RE/detectErpIntent pindah ke lib/chat/intent.ts
 
 // F3: parseRupiah/parseQtySatuan/parseKg/matchNameInText pindah ke lib/util.ts
@@ -3541,7 +3239,7 @@ export function createServerApp() {
     if (f) parts.push(`petani ${f.nama} (${f.id}): ${f.komoditas || "-"}${f.luasLahan ? ` ${f.luasLahan}Ha` : ""}${f.kabupaten ? ` ${f.kabupaten}` : ""}`);
     if (m?.polaTanam?.length) parts.push(`pola tanam: ${m.polaTanam.map((p) => `${p.komoditas}${p.musimTanam ? ` ${p.musimTanam}` : ""} (${p.status || "?"})`).join("; ")}`);
     try {
-      const dg = readJsonSafe<any[]>(DIAGNOSA_FILE, [], "diagnosa_db.json");
+      const dg = readJsonSafe<any[]>(getDiagnosaFile(), [], "diagnosa_db.json");
       const mine = (Array.isArray(dg) ? dg : []).find((d) => f && d?.farmerId === f.id);
       if (mine?.ringkasan) parts.push(`kasus tanaman terakhir ${mine.id}: ${String(mine.ringkasan).slice(0, 120)}`);
     } catch {}
